@@ -20,11 +20,27 @@ from models.schemas import (
     VoiceRequest, VoiceResponse, Message, MessageRole,
     SystemStatus, LLMConfig,
     VoiceCloneRequest, VoiceCloneResponse, VoiceCloneListResponse,
-    BaiduTrainingTextResponse, BaiduDialectInfo, AudioAnalysisResponse
+    AudioAnalysisResponse
 )
 from services.llm_service import LLMService
 from services.memory_service import MemoryService
 from services.voice_service import VoiceService
+from services.persona_service import PersonaService
+from services.livekit_agent import init_livekit_agent, shutdown_livekit_agent
+from api.streaming_routes import configure_streaming_service, router as streaming_router
+from api.persona_routes import (
+    configure_persona_service,
+    router as persona_router,
+)
+from api.voxcpm_routes import router as voxcpm_router
+from api.system_routes import router as system_router
+from api.vision_routes import (
+    configure_vision_service,
+    router as vision_router,
+)
+
+os.makedirs("./logs", exist_ok=True)
+os.makedirs("./audio_cache", exist_ok=True)
 
 # 配置日志
 logging.basicConfig(
@@ -37,12 +53,12 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-app = FastAPI(title="AI Companion API", version="1.0.0")
+app = FastAPI(title="AI Companion API", version="2.0.0")
 
 # CORS配置
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=settings.cors_origins,
+    allow_origins=settings.cors_origins_list,
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -50,11 +66,17 @@ app.add_middleware(
 
 # 挂载静态文件
 app.mount("/audio", StaticFiles(directory="./audio_cache"), name="audio")
+app.include_router(streaming_router)
+app.include_router(persona_router)
+app.include_router(voxcpm_router)
+app.include_router(system_router)
+app.include_router(vision_router)
 
 # 全局服务实例
 llm_service = None
 memory_service = None
 voice_service = None
+persona_service = None
 start_time = time.time()
 
 class ConnectionManager:
@@ -81,13 +103,20 @@ manager = ConnectionManager()
 @app.on_event("startup")
 async def startup_event():
     """启动时初始化服务"""
-    global llm_service, memory_service, voice_service
-    logger.info("Starting AI Companion API...")
+    global llm_service, memory_service, voice_service, persona_service
+    logger.info("Starting AI Companion API v2.0...")
     
     # 初始化服务
     llm_service = LLMService()
     memory_service = MemoryService()
     voice_service = VoiceService()
+    persona_service = PersonaService()
+    configure_streaming_service(llm_service, memory_service, voice_service, persona_service)
+    configure_persona_service(persona_service)
+    configure_vision_service(llm_service, memory_service, persona_service)
+    
+    # 初始化LiveKit Agent（如果配置了API密钥）
+    await init_livekit_agent(llm_service, memory_service, voice_service)
     
     logger.info("Services initialized successfully")
 
@@ -95,6 +124,9 @@ async def startup_event():
 async def shutdown_event():
     """关闭时清理资源"""
     logger.info("Shutting down AI Companion API...")
+    
+    # 关闭LiveKit Agent
+    await shutdown_livekit_agent()
     
     if llm_service:
         await llm_service.close()
@@ -107,9 +139,15 @@ async def shutdown_event():
 async def root():
     """根路径"""
     return {
-        "message": "AI Companion API",
-        "version": "1.0.0",
-        "status": "running"
+        "message": "AI Companion API v2.0 - Real-time Voice Chat",
+        "version": "2.0.0",
+        "status": "running",
+        "features": [
+            "Real-time voice conversation",
+            "Voice cloning (Noiz.ai)",
+            "Memory system",
+            "LiveKit integration"
+        ]
     }
 
 @app.get("/health")
@@ -118,7 +156,7 @@ async def health_check():
     uptime = time.time() - start_time
     return SystemStatus(
         status="healthy",
-        llm_available=llm_service is not None,
+        llm_available=bool(llm_service and llm_service.available),
         tts_available=voice_service is not None,
         stt_available=voice_service is not None,
         memory_available=memory_service is not None,
@@ -134,20 +172,18 @@ async def create_conversation(request: ConversationRequest):
     conversation_id = request.conversation_id or str(uuid.uuid4())
     
     # 获取相关记忆
-    similar_memories = memory_service.search_similar_memories(request.message)
+    similar_memories = memory_service.search_similar_memories(
+        request.message, conversation_id=conversation_id
+    )
     
     # 构建消息历史
     messages = []
     
-    # 系统提示词
-    system_prompt = """你是一个贴心的AI陪伴助手，名字叫"小伴"。你的任务是：
-1. 用温暖、亲切的语气和用户对话
-2. 记住用户提到的重要信息（如喜好、经历等）
-3. 在对话中自然地引用之前的对话内容
-4. 提供情感支持和陪伴
-5. 回答要简洁自然，像朋友聊天一样
-
-请用中文回复，保持对话流畅自然。"""
+    # 系统提示词（来自当前激活人格）
+    system_prompt = persona_service.build_system_prompt() if persona_service else (
+        "你是一个贴心的AI陪伴助手，名字叫\"小伴\"。请用温暖、亲切的语气和用户对话，"
+        "提供情感支持和陪伴，回答简洁自然。"
+    )
     
     messages.append(Message(role=MessageRole.SYSTEM, content=system_prompt))
     
@@ -177,11 +213,7 @@ async def create_conversation(request: ConversationRequest):
     # 生成语音（如果需要）
     audio_url = None
     if request.voice_input and voice_service:
-        # 使用1eaaae08（"我自己的声音"）进行TTS合成
-        voice_request = VoiceRequest(
-            text=response_text,
-            voice_id="1eaaae08"  # 默认使用你的克隆声音
-        )
+        voice_request = VoiceRequest(text=response_text)
         voice_response = await voice_service.text_to_speech(voice_request)
         audio_url = voice_response.audio_url
     
@@ -260,12 +292,12 @@ async def get_statistics():
     
     return stats
 
-# ==================== Noiz.ai语音克隆API ====================
+# ==================== 语音克隆API（仅Noiz.ai） ====================
 
 @app.post("/api/voice-clone", response_model=VoiceCloneResponse)
 async def create_voice_clone(request: VoiceCloneRequest):
-    """创建语音克隆（支持Noiz.ai和百度）"""
-    logger.info(f"收到语音克隆请求: {request.voice_name}, provider={request.provider}")
+    """创建语音克隆（Noiz.ai）"""
+    logger.info(f"收到语音克隆请求: {request.voice_name}")
     
     try:
         # 解码base64音频数据
@@ -277,117 +309,32 @@ async def create_voice_clone(request: VoiceCloneRequest):
             logger.error(f"解码base64音频数据失败: {e}")
             raise HTTPException(status_code=400, detail=f"音频数据格式错误: {str(e)}")
         
-        # 根据provider选择服务
-        if request.provider == "noiz":
-            # 使用Noiz.ai
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
+        # 使用Noiz.ai
+        from services.noiz_voice_clone_service import NoizVoiceCloneService
+        
+        clone_service = NoizVoiceCloneService()
+        
+        try:
+            # 转换音频格式
+            converted_audio = await clone_service.convert_audio_for_cloning(audio_data)
             
-            clone_service = NoizVoiceCloneService()
-            service_name = "Noiz.ai"
+            # 分析音频
+            analysis = await clone_service.analyze_audio_for_cloning(converted_audio)
+            if not analysis.get("recommended", False):
+                logger.warning(f"音频可能不适合克隆: {analysis}")
             
-            try:
-                # 转换音频格式
-                converted_audio = await clone_service.convert_audio_for_cloning(audio_data)
-                
-                # 分析音频
-                analysis = await clone_service.analyze_audio_for_cloning(converted_audio)
-                if not analysis.get("recommended", False):
-                    logger.warning(f"音频可能不适合克隆: {analysis}")
-                
-                # 创建语音克隆
-                clone_info = await clone_service.create_voice_clone(
-                    audio_data=converted_audio,
-                    voice_name=request.voice_name,
-                    description=request.description or ""
-                )
-                
-            finally:
-                await clone_service.close()
-                
-        elif request.provider == "baidu":
-            # 使用百度大模型声音复刻
-            from services.baidu_voice_clone_service import BaiduVoiceCloneService
+            # 创建语音克隆
+            clone_info = await clone_service.create_voice_clone(
+                audio_data=converted_audio,
+                voice_name=request.voice_name,
+                description=request.description or ""
+            )
             
-            clone_service = BaiduVoiceCloneService()
-            service_name = "Baidu"
-            
-            try:
-                # 转换音频格式
-                converted_audio = await clone_service.convert_audio_for_cloning(audio_data)
-                
-                # 分析音频
-                analysis = await clone_service.analyze_audio_for_cloning(converted_audio)
-                if not analysis.get("recommended", False):
-                    logger.warning(f"音频可能不适合克隆: {analysis}")
-                
-                # 创建语音克隆
-                clone_info = await clone_service.create_voice_clone(
-                    audio_data=converted_audio,
-                    voice_name=request.voice_name,
-                    voice_desc=request.description or "",
-                    text_id=request.text_id
-                )
-                
-            finally:
-                await clone_service.close()
-                
-        elif request.provider == "doubao":
-            # 使用豆包语音声音复刻
-            from services.doubao_voice_service import DoubaoVoiceService
-            
-            clone_service = DoubaoVoiceService()
-            service_name = "Doubao"
-            
-            try:
-                # 转换音频格式
-                converted_audio = await clone_service.convert_audio_for_cloning(audio_data)
-                
-                # 分析音频
-                analysis = await clone_service.analyze_audio_for_cloning(converted_audio)
-                if not analysis.get("recommended", False):
-                    logger.warning(f"音频可能不适合克隆: {analysis}")
-                
-                # 创建语音克隆
-                clone_info = await clone_service.create_voice_clone(
-                    audio_data=converted_audio,
-                    voice_name=request.voice_name,
-                    description=request.description or ""
-                )
-                
-            finally:
-                await clone_service.close()
-                
-        elif request.provider == "minimax":
-            # 使用MiniMax语音克隆
-            from services.minimax_voice_clone_service import MiniMaxVoiceCloneService
-            
-            clone_service = MiniMaxVoiceCloneService()
-            service_name = "MiniMax"
-            
-            try:
-                # 转换音频格式
-                converted_audio = await clone_service.convert_audio_for_cloning(audio_data)
-                
-                # 分析音频
-                analysis = await clone_service.analyze_audio_for_cloning(converted_audio)
-                if not analysis.get("recommended", False):
-                    logger.warning(f"音频可能不适合克隆: {analysis}")
-                
-                # 创建语音克隆
-                clone_info = await clone_service.create_voice_clone(
-                    audio_data=converted_audio,
-                    voice_name=request.voice_name,
-                    description=request.description or ""
-                )
-                
-            finally:
-                await clone_service.close()
-                
-        else:
-            raise HTTPException(status_code=400, detail=f"不支持的provider: {request.provider}")
+        finally:
+            await clone_service.close()
         
         if not clone_info:
-            raise HTTPException(status_code=500, detail=f"创建{service_name}语音克隆失败")
+            raise HTTPException(status_code=500, detail="创建Noiz.ai语音克隆失败")
         
         logger.info(f"语音克隆创建成功: {clone_info['voice_id']}")
         
@@ -397,8 +344,7 @@ async def create_voice_clone(request: VoiceCloneRequest):
             description=clone_info["description"],
             created_at=clone_info["created_at"],
             status=clone_info["status"],
-            provider=clone_info["provider"],
-            text_id=clone_info.get("text_id")
+            provider=clone_info["provider"]
         )
             
     except ImportError as e:
@@ -413,174 +359,57 @@ async def create_voice_clone(request: VoiceCloneRequest):
         raise HTTPException(status_code=500, detail=f"创建语音克隆失败: {str(e)}")
 
 @app.get("/api/voice-clone", response_model=VoiceCloneListResponse)
-async def list_voice_clones(provider: str = "all"):
-    """列出语音克隆（支持Noiz.ai、百度、豆包和MiniMax）
+async def list_voice_clones():
+    """列出语音克隆（Noiz.ai）"""
+    logger.info("列出语音克隆")
     
-    Args:
-        provider: "all" - 所有, "noiz" - Noiz.ai, "baidu" - 百度, "doubao" - 豆包, "minimax" - MiniMax
-    """
-    logger.info(f"列出语音克隆，provider={provider}")
-    
-    all_voices = []
-    
-    # 获取Noiz.ai克隆声音
-    if provider in ["all", "noiz"]:
-        try:
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
-            
-            noiz_clone_service = NoizVoiceCloneService()
-            
-            try:
-                voices = await noiz_clone_service.list_cloned_voices()
-                for voice in voices:
-                    voice["provider"] = voice.get("provider", "Noiz.ai")
-                    # 添加前缀以区分
-                    if "voice_id" in voice and not voice["voice_id"].startswith("noiz_"):
-                        voice["voice_id"] = f"noiz_{voice['voice_id']}"
-                all_voices.extend(voices)
-                logger.info(f"获取到 {len(voices)} 个Noiz.ai克隆声音")
-            finally:
-                await noiz_clone_service.close()
-        except ImportError:
-            logger.warning("NoizVoiceCloneService未找到，跳过Noiz.ai克隆声音")
-        except Exception as e:
-            logger.error(f"获取Noiz.ai克隆声音失败: {e}")
-    
-    # 获取百度克隆声音
-    if provider in ["all", "baidu"]:
-        try:
-            from services.baidu_voice_clone_service import BaiduVoiceCloneService
-            
-            baidu_clone_service = BaiduVoiceCloneService()
-            
-            try:
-                voices = await baidu_clone_service.list_cloned_voices()
-                for voice in voices:
-                    voice["provider"] = voice.get("provider", "Baidu")
-                    # 添加前缀以区分
-                    if "voice_id" in voice and not str(voice["voice_id"]).startswith("baidu_"):
-                        voice["voice_id"] = f"baidu_{voice['voice_id']}"
-                all_voices.extend(voices)
-                logger.info(f"获取到 {len(voices)} 个百度克隆声音")
-            finally:
-                await baidu_clone_service.close()
-        except ImportError:
-            logger.warning("BaiduVoiceCloneService未找到，跳过百度克隆声音")
-        except Exception as e:
-            logger.error(f"获取百度克隆声音失败: {e}")
-    
-    # 获取豆包克隆声音
-    if provider in ["all", "doubao"]:
-        try:
-            from services.doubao_voice_service import DoubaoVoiceService
-            
-            doubao_clone_service = DoubaoVoiceService()
-            
-            try:
-                voices = await doubao_clone_service.list_cloned_voices()
-                for voice in voices:
-                    voice["provider"] = voice.get("provider", "Doubao")
-                    # 添加前缀以区分
-                    if "voice_id" in voice and not str(voice["voice_id"]).startswith("doubao_"):
-                        voice["voice_id"] = f"doubao_{voice['voice_id']}"
-                all_voices.extend(voices)
-                logger.info(f"获取到 {len(voices)} 个豆包克隆声音")
-            finally:
-                await doubao_clone_service.close()
-        except ImportError:
-            logger.warning("DoubaoVoiceService未找到，跳过豆包克隆声音")
-        except Exception as e:
-            logger.error(f"获取豆包克隆声音失败: {e}")
-    
-    # 获取MiniMax克隆声音
-    if provider in ["all", "minimax"]:
-        try:
-            from services.minimax_voice_clone_service import MiniMaxVoiceCloneService
-            
-            minimax_clone_service = MiniMaxVoiceCloneService()
-            
-            try:
-                voices = await minimax_clone_service.list_cloned_voices()
-                for voice in voices:
-                    voice["provider"] = voice.get("provider", "MiniMax")
-                    # 添加前缀以区分
-                    if "voice_id" in voice and not str(voice["voice_id"]).startswith("minimax_"):
-                        voice["voice_id"] = f"minimax_{voice['voice_id']}"
-                all_voices.extend(voices)
-                logger.info(f"获取到 {len(voices)} 个MiniMax克隆声音")
-            finally:
-                await minimax_clone_service.close()
-        except ImportError:
-            logger.warning("MiniMaxVoiceCloneService未找到，跳过MiniMax克隆声音")
-        except Exception as e:
-            logger.error(f"获取MiniMax克隆声音失败: {e}")
-    
-    # 转换为响应格式
     voice_responses = []
-    for voice in all_voices:
-        voice_responses.append(VoiceCloneResponse(
-            voice_id=voice["voice_id"],
-            name=voice["name"],
-            description=voice.get("description", ""),
-            created_at=voice.get("created_at", ""),
-            status=voice.get("status", "active"),
-            provider=voice.get("provider", "unknown"),
-            text_id=voice.get("text_id")
-        ))
+    
+    try:
+        from services.noiz_voice_clone_service import NoizVoiceCloneService
+        
+        noiz_clone_service = NoizVoiceCloneService()
+        
+        try:
+            voices = await noiz_clone_service.list_cloned_voices()
+            for voice in voices:
+                voice["provider"] = voice.get("provider", "Noiz.ai")
+                # 添加前缀以区分
+                if "voice_id" in voice and not voice["voice_id"].startswith("noiz_"):
+                    voice["voice_id"] = f"noiz_{voice['voice_id']}"
+                
+                voice_responses.append(VoiceCloneResponse(
+                    voice_id=voice["voice_id"],
+                    name=voice["name"],
+                    description=voice.get("description", ""),
+                    created_at=voice.get("created_at", ""),
+                    status=voice.get("status", "active"),
+                    provider=voice.get("provider", "Noiz.ai")
+                ))
+            
+            logger.info(f"获取到 {len(voices)} 个Noiz.ai克隆声音")
+        finally:
+            await noiz_clone_service.close()
+    except ImportError:
+        logger.warning("NoizVoiceCloneService未找到，跳过Noiz.ai克隆声音")
+    except Exception as e:
+        logger.error(f"获取Noiz.ai克隆声音失败: {e}")
     
     logger.info(f"总共列出 {len(voice_responses)} 个克隆声音")
     return VoiceCloneListResponse(voices=voice_responses)
 
 @app.delete("/api/voice-clone/{voice_id}")
 async def delete_voice_clone(voice_id: str):
-    """删除语音克隆（支持Noiz.ai、百度和豆包）"""
+    """删除语音克隆（Noiz.ai）"""
     logger.info(f"删除语音克隆: {voice_id}")
     
     try:
-        # 根据voice_id前缀判断使用哪个服务
-        if voice_id.startswith("noiz_"):
-            # Noiz.ai克隆声音
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
-            
-            clone_service = NoizVoiceCloneService()
-            service_name = "Noiz.ai"
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("noiz_", "")
-            
-        elif voice_id.startswith("baidu_"):
-            # 百度克隆声音
-            from services.baidu_voice_clone_service import BaiduVoiceCloneService
-            
-            clone_service = BaiduVoiceCloneService()
-            service_name = "Baidu"
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("baidu_", "")
-            
-        elif voice_id.startswith("doubao_"):
-            # 豆包克隆声音
-            from services.doubao_voice_service import DoubaoVoiceService
-            
-            clone_service = DoubaoVoiceService()
-            service_name = "Doubao"
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("doubao_", "")
-            
-        elif voice_id.startswith("minimax_"):
-            # MiniMax克隆声音
-            from services.minimax_voice_clone_service import MiniMaxVoiceCloneService
-            
-            clone_service = MiniMaxVoiceCloneService()
-            service_name = "MiniMax"
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("minimax_", "")
-            
-        else:
-            # 默认尝试Noiz.ai（向后兼容）
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
-            
-            clone_service = NoizVoiceCloneService()
-            service_name = "Noiz.ai"
-            actual_voice_id = voice_id
+        from services.noiz_voice_clone_service import NoizVoiceCloneService
+        
+        clone_service = NoizVoiceCloneService()
+        
+        # 去掉前缀
+        actual_voice_id = voice_id.replace("noiz_", "") if voice_id.startswith("noiz_") else voice_id
         
         try:
             success = await clone_service.delete_cloned_voice(actual_voice_id)
@@ -588,7 +417,7 @@ async def delete_voice_clone(voice_id: str):
             if not success:
                 raise HTTPException(status_code=404, detail=f"语音克隆不存在: {voice_id}")
             
-            return {"message": f"{service_name}语音克隆已删除: {voice_id}", "success": True}
+            return {"message": f"Noiz.ai语音克隆已删除: {voice_id}", "success": True}
             
         finally:
             await clone_service.close()
@@ -604,49 +433,16 @@ async def delete_voice_clone(voice_id: str):
 
 @app.get("/api/voice-clone/{voice_id}", response_model=VoiceCloneResponse)
 async def get_voice_clone_info(voice_id: str):
-    """获取语音克隆详细信息（支持Noiz.ai、百度、豆包和MiniMax）"""
+    """获取语音克隆详细信息（Noiz.ai）"""
     logger.info(f"获取语音克隆信息: {voice_id}")
     
     try:
-        # 根据voice_id前缀判断使用哪个服务
-        if voice_id.startswith("noiz_"):
-            # Noiz.ai克隆声音
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
-            
-            clone_service = NoizVoiceCloneService()
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("noiz_", "")
-            
-        elif voice_id.startswith("baidu_"):
-            # 百度克隆声音
-            from services.baidu_voice_clone_service import BaiduVoiceCloneService
-            
-            clone_service = BaiduVoiceCloneService()
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("baidu_", "")
-            
-        elif voice_id.startswith("doubao_"):
-            # 豆包克隆声音
-            from services.doubao_voice_service import DoubaoVoiceService
-            
-            clone_service = DoubaoVoiceService()
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("doubao_", "")
-            
-        elif voice_id.startswith("minimax_"):
-            # MiniMax克隆声音
-            from services.minimax_voice_clone_service import MiniMaxVoiceCloneService
-            
-            clone_service = MiniMaxVoiceCloneService()
-            # 去掉前缀
-            actual_voice_id = voice_id.replace("minimax_", "")
-            
-        else:
-            # 默认尝试Noiz.ai（向后兼容）
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
-            
-            clone_service = NoizVoiceCloneService()
-            actual_voice_id = voice_id
+        from services.noiz_voice_clone_service import NoizVoiceCloneService
+        
+        clone_service = NoizVoiceCloneService()
+        
+        # 去掉前缀
+        actual_voice_id = voice_id.replace("noiz_", "") if voice_id.startswith("noiz_") else voice_id
         
         try:
             voice_info = await clone_service.get_voice_clone_info(actual_voice_id)
@@ -655,15 +451,8 @@ async def get_voice_clone_info(voice_id: str):
                 raise HTTPException(status_code=404, detail=f"语音克隆不存在: {voice_id}")
             
             # 确保voice_id包含前缀
-            if not voice_info["voice_id"].startswith(("noiz_", "baidu_", "doubao_", "minimax_")):
-                if voice_id.startswith("noiz_"):
-                    voice_info["voice_id"] = f"noiz_{voice_info['voice_id']}"
-                elif voice_id.startswith("baidu_"):
-                    voice_info["voice_id"] = f"baidu_{voice_info['voice_id']}"
-                elif voice_id.startswith("doubao_"):
-                    voice_info["voice_id"] = f"doubao_{voice_info['voice_id']}"
-                elif voice_id.startswith("minimax_"):
-                    voice_info["voice_id"] = f"minimax_{voice_info['voice_id']}"
+            if not voice_info["voice_id"].startswith("noiz_"):
+                voice_info["voice_id"] = f"noiz_{voice_info['voice_id']}"
             
             return VoiceCloneResponse(
                 voice_id=voice_info["voice_id"],
@@ -671,8 +460,7 @@ async def get_voice_clone_info(voice_id: str):
                 description=voice_info.get("description", ""),
                 created_at=voice_info.get("created_at", ""),
                 status=voice_info.get("status", "active"),
-                provider=voice_info.get("provider", "unknown"),
-                text_id=voice_info.get("text_id")
+                provider=voice_info.get("provider", "Noiz.ai")
             )
             
         finally:
@@ -688,29 +476,16 @@ async def get_voice_clone_info(voice_id: str):
         raise HTTPException(status_code=500, detail=f"获取语音克隆信息失败: {str(e)}")
 
 @app.post("/api/voice-clone/{voice_id}/analyze")
-async def analyze_voice_clone_audio(file: UploadFile = File(...), provider: str = "noiz"):
-    """分析音频是否适合语音克隆（支持Noiz.ai、百度和MiniMax）
-    
-    Args:
-        provider: "noiz" - Noiz.ai, "baidu" - 百度, "minimax" - MiniMax
-    """
-    logger.info(f"分析音频是否适合语音克隆，文件名: {file.filename}, provider={provider}")
+async def analyze_voice_clone_audio(file: UploadFile = File(...)):
+    """分析音频是否适合语音克隆（Noiz.ai）"""
+    logger.info(f"分析音频是否适合语音克隆，文件名: {file.filename}")
     
     try:
         audio_data = await file.read()
         logger.info(f"读取音频数据，大小: {len(audio_data)} bytes")
         
-        if provider == "noiz":
-            from services.noiz_voice_clone_service import NoizVoiceCloneService
-            clone_service = NoizVoiceCloneService()
-        elif provider == "baidu":
-            from services.baidu_voice_clone_service import BaiduVoiceCloneService
-            clone_service = BaiduVoiceCloneService()
-        elif provider == "minimax":
-            from services.minimax_voice_clone_service import MiniMaxVoiceCloneService
-            clone_service = MiniMaxVoiceCloneService()
-        else:
-            raise HTTPException(status_code=400, detail=f"不支持的provider: {provider}")
+        from services.noiz_voice_clone_service import NoizVoiceCloneService
+        clone_service = NoizVoiceCloneService()
         
         try:
             # 转换音频格式
@@ -727,102 +502,6 @@ async def analyze_voice_clone_audio(file: UploadFile = File(...), provider: str 
     except ImportError as e:
         logger.error(f"声音克隆服务未找到: {e}")
         raise HTTPException(status_code=501, detail=f"语音克隆功能未实现: {str(e)}")
-    except Exception as e:
-        logger.error(f"分析音频失败: {e}")
-        raise HTTPException(status_code=500, detail=f"分析音频失败: {str(e)}")
-
-# 百度声音复刻特定功能API
-@app.get("/api/baidu-voice-clone/training-text", response_model=BaiduTrainingTextResponse)
-async def get_baidu_training_text():
-    """获取百度声音复刻训练文本（用于指定文本复刻）"""
-    logger.info("获取百度声音复刻训练文本")
-    
-    try:
-        from services.baidu_voice_clone_service import BaiduVoiceCloneService
-        
-        baidu_clone_service = BaiduVoiceCloneService()
-        
-        try:
-            text_info = await baidu_clone_service.get_training_text()
-            
-            if not text_info:
-                raise HTTPException(status_code=500, detail="获取训练文本失败")
-            
-            return BaiduTrainingTextResponse(
-                text_id=text_info.get("text_id", ""),
-                text=text_info.get("text", "")
-            )
-            
-        finally:
-            await baidu_clone_service.close()
-            
-    except ImportError:
-        logger.error("BaiduVoiceCloneService未找到")
-        raise HTTPException(status_code=501, detail="百度声音复刻功能未实现")
-    except HTTPException:
-        raise
-    except Exception as e:
-        logger.error(f"获取训练文本失败: {e}")
-        raise HTTPException(status_code=500, detail=f"获取训练文本失败: {str(e)}")
-
-@app.get("/api/baidu-voice-clone/dialects", response_model=List[BaiduDialectInfo])
-async def get_baidu_supported_dialects():
-    """获取百度声音复刻支持的方言列表"""
-    logger.info("获取百度声音复刻支持的方言列表")
-    
-    try:
-        from services.baidu_voice_clone_service import BaiduVoiceCloneService
-        
-        baidu_clone_service = BaiduVoiceCloneService()
-        
-        try:
-            dialects = baidu_clone_service.get_supported_dialects()
-            
-            dialect_infos = []
-            for dialect in dialects:
-                dialect_infos.append(BaiduDialectInfo(
-                    code=dialect["code"],
-                    name=dialect["name"],
-                    description=dialect["description"]
-                ))
-            
-            return dialect_infos
-            
-        finally:
-            await baidu_clone_service.close()
-            
-    except ImportError:
-        logger.error("BaiduVoiceCloneService未找到")
-        raise HTTPException(status_code=501, detail="百度声音复刻功能未实现")
-    except Exception as e:
-        logger.error(f"获取方言列表失败: {e}")
-        raise HTTPException(status_code=500, detail=f"获取方言列表失败: {str(e)}")
-
-@app.post("/api/baidu-voice-clone/analyze-audio", response_model=AudioAnalysisResponse)
-async def analyze_audio_for_baidu_clone(file: UploadFile = File(...)):
-    """分析音频是否适合百度声音复刻"""
-    logger.info(f"分析音频是否适合百度声音复刻，文件名: {file.filename}")
-    
-    try:
-        from services.baidu_voice_clone_service import BaiduVoiceCloneService
-        
-        audio_data = await file.read()
-        logger.info(f"读取音频数据，大小: {len(audio_data)} bytes")
-        
-        baidu_clone_service = BaiduVoiceCloneService()
-        
-        try:
-            # 分析音频
-            analysis = await baidu_clone_service.analyze_audio_for_cloning(audio_data)
-            
-            return AudioAnalysisResponse(**analysis)
-            
-        finally:
-            await baidu_clone_service.close()
-            
-    except ImportError:
-        logger.error("BaiduVoiceCloneService未找到")
-        raise HTTPException(status_code=501, detail="百度声音复刻功能未实现")
     except Exception as e:
         logger.error(f"分析音频失败: {e}")
         raise HTTPException(status_code=500, detail=f"分析音频失败: {str(e)}")
@@ -878,7 +557,7 @@ async def websocket_conversation(websocket: WebSocket):
         await websocket.close()
 
 if __name__ == "__main__":
-    print(f"Starting AI Companion API on port {settings.port}...")
+    print(f"Starting AI Companion API v2.0 on port {settings.port}...")
     print(f"Debug mode: {settings.debug}")
     print(f"CORS origins: {settings.cors_origins}")
     

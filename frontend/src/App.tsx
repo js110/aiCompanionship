@@ -1,17 +1,25 @@
-import React, { useState, useEffect, useRef } from 'react'
+import { useState, useEffect, useRef } from 'react'
 import ChatInterface from './components/ChatInterface'
 import Sidebar from './components/Sidebar'
 import Header from './components/Header'
+import ContinuousVoiceChat from './components/ContinuousVoiceChat'
+import LiveKitVoiceChat from './components/LiveKitVoiceChat'
 import { Message } from './types'
 import { api } from './lib/api'
-import { Mic, MicOff, Volume2, VolumeX, Square } from 'lucide-react'
+import { Volume2, VolumeX, Square } from 'lucide-react'
+
+// LiveKit配置
+const LIVEKIT_URL = import.meta.env.VITE_LIVEKIT_URL || 'ws://localhost:7880'
+const LIVEKIT_TOKEN = import.meta.env.VITE_LIVEKIT_TOKEN || ''
+
+type VoiceMode = 'text' | 'continuous' | 'livekit'
 
 function App() {
   const [messages, setMessages] = useState<Message[]>([
     {
       id: '1',
       role: 'assistant',
-      content: '你好！我是你的AI陪伴助手"小伴"。我可以陪你聊天，记住我们说过的话，还能用语音和你交流。有什么想聊的吗？',
+      content: '你好！我是你的AI陪伴助手"小伴"。你可以选择传统文字聊天，也可以使用实时语音对话功能。有什么想聊的吗？',
       timestamp: new Date(),
     }
   ])
@@ -21,6 +29,7 @@ function App() {
   const [isPlayingAudio, setIsPlayingAudio] = useState(false)
   const [audioEnabled, setAudioEnabled] = useState(true)
   const [voiceEnabled, setVoiceEnabled] = useState(true)
+  const [voiceMode, setVoiceMode] = useState<VoiceMode>('text')
   
   const audioRef = useRef<HTMLAudioElement>(null)
   const mediaRecorderRef = useRef<MediaRecorder | null>(null)
@@ -149,7 +158,7 @@ function App() {
       console.log('音频设置:', settings)
       
       // 设置录音格式 - 优先使用WAV格式
-      let options = { mimeType: 'audio/wav' }
+      const options = { mimeType: 'audio/wav' }
       
       // 如果浏览器不支持WAV，尝试其他格式
       if (!MediaRecorder.isTypeSupported('audio/wav')) {
@@ -218,9 +227,10 @@ function App() {
       
       // 设置自动停止，避免录音时间太短
       setTimeout(() => {
-        if (isRecording && mediaRecorderRef.current?.state === 'recording') {
+        if (mediaRecorderRef.current?.state === 'recording') {
           console.log('自动停止录音（5秒后）')
-          stopRecording()
+          mediaRecorderRef.current.stop()
+          setIsRecording(false)
         }
       }, 5000)
       
@@ -231,7 +241,7 @@ function App() {
   }
 
   const stopRecording = () => {
-    if (mediaRecorderRef.current && isRecording) {
+    if (mediaRecorderRef.current?.state === 'recording') {
       mediaRecorderRef.current.stop()
       setIsRecording(false)
     }
@@ -297,6 +307,26 @@ function App() {
     }
   }
 
+  // 连续语音对话：一轮结束后同步到聊天记录
+  const handleVoiceExchangeComplete = (userText: string, assistantText: string) => {
+    const now = Date.now()
+    setMessages((prev) => [
+      ...prev,
+      {
+        id: now.toString(),
+        role: 'user',
+        content: userText,
+        timestamp: new Date(),
+      },
+      {
+        id: (now + 1).toString(),
+        role: 'assistant',
+        content: assistantText,
+        timestamp: new Date(),
+      },
+    ])
+  }
+
   return (
     <div className="flex flex-col h-screen bg-gradient-to-br from-gray-50 to-blue-50">
       <Header />
@@ -318,139 +348,200 @@ function App() {
             />
           </div>
           
-          {/* 音频控制面板 - 放在聊天区域下方 */}
+          {/* 语音控制面板 */}
           <div className="border-t bg-gradient-to-r from-blue-50/50 to-purple-50/50 backdrop-blur-sm">
             <div className="max-w-4xl mx-auto px-4 py-3">
-              <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
-                {/* 音频控制按钮组 */}
-                <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
-                  <div className="text-sm font-medium text-gray-700 whitespace-nowrap">
-                    🎵 音频设置：
-                  </div>
-                  
-                  <div className="flex flex-wrap gap-3">
-                    {/* 语音回复控制 */}
-                    <div className="flex flex-col items-start">
-                      <div className="text-xs text-gray-500 mb-1">AI语音回复</div>
+              {/* 模式切换 */}
+              <div className="mb-4">
+                <div className="flex items-center space-x-2 mb-3">
+                  <div className="text-sm font-medium text-gray-700">对话模式：</div>
+                  <div className="flex bg-gray-100 rounded-lg p-1">
+                    {([
+                      ['text', '传统模式'],
+                      ['continuous', '连续语音'],
+                      ['livekit', 'LiveKit(实验)'],
+                    ] as [VoiceMode, string][]).map(([mode, label]) => (
                       <button
-                        onClick={() => setVoiceEnabled(!voiceEnabled)}
-                        className={`flex items-center space-x-2 px-3 py-2 rounded-lg transition-all ${
-                          voiceEnabled 
-                            ? 'bg-gradient-to-r from-green-100 to-emerald-100 text-green-700 border border-green-200 hover:from-green-200 hover:to-emerald-200' 
-                            : 'bg-gradient-to-r from-gray-100 to-slate-100 text-gray-600 border border-gray-200 hover:from-gray-200 hover:to-slate-200'
+                        key={mode}
+                        onClick={() => setVoiceMode(mode)}
+                        className={`px-3 py-1 rounded-md text-sm font-medium transition-all ${
+                          voiceMode === mode
+                            ? 'bg-white text-gray-900 shadow-sm'
+                            : 'text-gray-600 hover:text-gray-900'
                         }`}
-                        title={voiceEnabled ? '关闭语音回复' : '开启语音回复'}
                       >
-                        {voiceEnabled ? (
-                          <>
-                            <Volume2 className="w-4 h-4" />
-                            <span className="text-sm font-medium">开启</span>
-                          </>
-                        ) : (
-                          <>
-                            <VolumeX className="w-4 h-4" />
-                            <span className="text-sm font-medium">关闭</span>
-                          </>
-                        )}
+                        {label}
                       </button>
-                      <div className="text-xs text-gray-400 mt-1">
-                        {voiceEnabled ? 'AI回复将生成语音' : '仅文字回复'}
-                      </div>
+                    ))}
+                  </div>
+                </div>
+              </div>
+
+              {/* 语音内容区域 */}
+              {voiceMode === 'continuous' ? (
+                <ContinuousVoiceChat
+                  conversationId={conversationId}
+                  onExchangeComplete={handleVoiceExchangeComplete}
+                />
+              ) : voiceMode === 'livekit' ? (
+                <LiveKitVoiceChat
+                  livekitUrl={LIVEKIT_URL}
+                  token={LIVEKIT_TOKEN}
+                  onConnected={() => console.log('LiveKit已连接')}
+                  onDisconnected={() => console.log('LiveKit已断开')}
+                  onError={(error) => console.error('LiveKit错误:', error)}
+                />
+              ) : (
+                <div className="flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                  {/* 音频控制按钮组 */}
+                  <div className="flex flex-col sm:flex-row items-start sm:items-center gap-3">
+                    <div className="text-sm font-medium text-gray-700 whitespace-nowrap">
+                      🎵 音频设置：
                     </div>
                     
-                    {/* 音频播放控制 */}
-                    <div className="flex flex-col items-start">
-                      <div className="text-xs text-gray-500 mb-1">自动播放</div>
-                      <button
-                        onClick={() => setAudioEnabled(!audioEnabled)}
-                        className={`flex items-center space-x-2 px-3 py-2 rounded-lg transition-all ${
-                          audioEnabled 
-                            ? 'bg-gradient-to-r from-green-100 to-emerald-100 text-green-700 border border-green-200 hover:from-green-200 hover:to-emerald-200' 
-                            : 'bg-gradient-to-r from-gray-100 to-slate-100 text-gray-600 border border-gray-200 hover:from-gray-200 hover:to-slate-200'
-                        }`}
-                        title={audioEnabled ? '关闭自动播放' : '开启自动播放'}
-                      >
-                        {audioEnabled ? (
-                          <>
-                            <Volume2 className="w-4 h-4" />
-                            <span className="text-sm font-medium">自动</span>
-                          </>
-                        ) : (
-                          <>
-                            <VolumeX className="w-4 h-4" />
-                            <span className="text-sm font-medium">手动</span>
-                          </>
-                        )}
-                      </button>
-                      <div className="text-xs text-gray-400 mt-1">
-                        {audioEnabled ? '收到回复自动播放' : '需手动点击播放'}
-                      </div>
-                    </div>
-
-                    {/* 停止播放按钮 */}
-                    {isPlayingAudio && (
+                    <div className="flex flex-wrap gap-3">
+                      {/* 语音回复控制 */}
                       <div className="flex flex-col items-start">
-                        <div className="text-xs text-gray-500 mb-1">停止播放</div>
+                        <div className="text-xs text-gray-500 mb-1">AI语音回复</div>
                         <button
-                          onClick={stopAudio}
-                          className="flex items-center space-x-2 px-3 py-2 rounded-lg transition-all bg-gradient-to-r from-red-100 to-pink-100 text-red-700 border border-red-200 hover:from-red-200 hover:to-pink-200"
-                          title="停止播放"
+                          onClick={() => setVoiceEnabled(!voiceEnabled)}
+                          className={`flex items-center space-x-2 px-3 py-2 rounded-lg transition-all ${
+                            voiceEnabled 
+                              ? 'bg-gradient-to-r from-green-100 to-emerald-100 text-green-700 border border-green-200 hover:from-green-200 hover:to-emerald-200' 
+                              : 'bg-gradient-to-r from-gray-100 to-slate-100 text-gray-600 border border-gray-200 hover:from-gray-200 hover:to-slate-200'
+                          }`}
+                          title={voiceEnabled ? '关闭语音回复' : '开启语音回复'}
                         >
-                          <Square className="w-4 h-4" />
-                          <span className="text-sm font-medium">停止</span>
+                          {voiceEnabled ? (
+                            <>
+                              <Volume2 className="w-4 h-4" />
+                              <span className="text-sm font-medium">开启</span>
+                            </>
+                          ) : (
+                            <>
+                              <VolumeX className="w-4 h-4" />
+                              <span className="text-sm font-medium">关闭</span>
+                            </>
+                          )}
                         </button>
                         <div className="text-xs text-gray-400 mt-1">
-                          立即停止播放
+                          {voiceEnabled ? 'AI回复将生成语音' : '仅文字回复'}
                         </div>
+                      </div>
+                      
+                      {/* 音频播放控制 */}
+                      <div className="flex flex-col items-start">
+                        <div className="text-xs text-gray-500 mb-1">自动播放</div>
+                        <button
+                          onClick={() => setAudioEnabled(!audioEnabled)}
+                          className={`flex items-center space-x-2 px-3 py-2 rounded-lg transition-all ${
+                            audioEnabled 
+                              ? 'bg-gradient-to-r from-green-100 to-emerald-100 text-green-700 border border-green-200 hover:from-green-200 hover:to-emerald-200' 
+                              : 'bg-gradient-to-r from-gray-100 to-slate-100 text-gray-600 border border-gray-200 hover:from-gray-200 hover:to-slate-200'
+                          }`}
+                          title={audioEnabled ? '关闭自动播放' : '开启自动播放'}
+                        >
+                          {audioEnabled ? (
+                            <>
+                              <Volume2 className="w-4 h-4" />
+                              <span className="text-sm font-medium">自动</span>
+                            </>
+                          ) : (
+                            <>
+                              <VolumeX className="w-4 h-4" />
+                              <span className="text-sm font-medium">手动</span>
+                            </>
+                          )}
+                        </button>
+                        <div className="text-xs text-gray-400 mt-1">
+                          {audioEnabled ? '收到回复自动播放' : '需手动点击播放'}
+                        </div>
+                      </div>
+
+                      {/* 停止播放按钮 */}
+                      {isPlayingAudio && (
+                        <div className="flex flex-col items-start">
+                          <div className="text-xs text-gray-500 mb-1">停止播放</div>
+                          <button
+                            onClick={stopAudio}
+                            className="flex items-center space-x-2 px-3 py-2 rounded-lg transition-all bg-gradient-to-r from-red-100 to-pink-100 text-red-700 border border-red-200 hover:from-red-200 hover:to-pink-200"
+                            title="停止播放"
+                          >
+                            <Square className="w-4 h-4" />
+                            <span className="text-sm font-medium">停止</span>
+                          </button>
+                          <div className="text-xs text-gray-400 mt-1">
+                            立即停止播放
+                          </div>
+                        </div>
+                      )}
+                    </div>
+                  </div>
+                  
+                  {/* 状态指示器 */}
+                  <div className="flex flex-col items-end">
+                    {isRecording && (
+                      <div className="flex items-center space-x-2 px-3 py-2 bg-red-50 border border-red-100 rounded-lg">
+                        <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
+                        <span className="text-sm text-red-600 font-medium">🎤 正在录音...</span>
+                      </div>
+                    )}
+                    {isPlayingAudio && (
+                      <div className="flex items-center space-x-2 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
+                        <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
+                        <span className="text-sm text-green-600 font-medium">🔊 正在播放...</span>
+                      </div>
+                    )}
+                    {!isRecording && !isPlayingAudio && (
+                      <div className="text-xs text-gray-400 px-3 py-2">
+                        就绪
                       </div>
                     )}
                   </div>
                 </div>
-                
-                {/* 状态指示器 */}
-                <div className="flex flex-col items-end">
-                  {isRecording && (
-                    <div className="flex items-center space-x-2 px-3 py-2 bg-red-50 border border-red-100 rounded-lg">
-                      <div className="w-2 h-2 bg-red-500 rounded-full animate-pulse"></div>
-                      <span className="text-sm text-red-600 font-medium">🎤 正在录音...</span>
-                    </div>
-                  )}
-                  {isPlayingAudio && (
-                    <div className="flex items-center space-x-2 px-3 py-2 bg-green-50 border border-green-100 rounded-lg">
-                      <div className="w-2 h-2 bg-green-500 rounded-full animate-pulse"></div>
-                      <span className="text-sm text-green-600 font-medium">🔊 正在播放...</span>
-                    </div>
-                  )}
-                  {!isRecording && !isPlayingAudio && (
-                    <div className="text-xs text-gray-400 px-3 py-2">
-                      就绪
-                    </div>
-                  )}
-                </div>
-              </div>
-              
+              )}
+
               {/* 功能说明 */}
               <div className="mt-3 pt-3 border-t border-gray-100">
                 <div className="text-xs text-gray-500 flex flex-wrap gap-4">
-                  <div className="flex items-center gap-1">
-                    <div className="w-3 h-3 rounded-full bg-green-100 border border-green-200 flex items-center justify-center">
-                      <Volume2 className="w-2 h-2 text-green-600" />
-                    </div>
-                    <span>语音回复：控制AI是否生成语音</span>
-                  </div>
-                  <div className="flex items-center gap-1">
-                    <div className="w-3 h-3 rounded-full bg-blue-100 border border-blue-200 flex items-center justify-center">
-                      <Volume2 className="w-2 h-2 text-blue-600" />
-                    </div>
-                    <span>自动播放：控制是否自动播放语音</span>
-                  </div>
-                  {isPlayingAudio && (
-                    <div className="flex items-center gap-1">
-                      <div className="w-3 h-3 rounded-full bg-red-100 border border-red-200 flex items-center justify-center">
-                        <Square className="w-2 h-2 text-red-600" />
+                  {voiceMode !== 'text' ? (
+                    <>
+                      <div className="flex items-center gap-1">
+                        <div className="w-3 h-3 rounded-full bg-green-100 border border-green-200 flex items-center justify-center">
+                          <Volume2 className="w-2 h-2 text-green-600" />
+                        </div>
+                        <span>实时语音：像打电话一样与AI对话</span>
                       </div>
-                      <span>停止播放：立即停止当前语音</span>
-                    </div>
+                      <div className="flex items-center gap-1">
+                        <div className="w-3 h-3 rounded-full bg-blue-100 border border-blue-200 flex items-center justify-center">
+                          <Volume2 className="w-2 h-2 text-blue-600" />
+                        </div>
+                        <span>边生成边播放，支持插话打断</span>
+                      </div>
+                    </>
+                  ) : (
+                    <>
+                      <div className="flex items-center gap-1">
+                        <div className="w-3 h-3 rounded-full bg-green-100 border border-green-200 flex items-center justify-center">
+                          <Volume2 className="w-2 h-2 text-green-600" />
+                        </div>
+                        <span>语音回复：控制AI是否生成语音</span>
+                      </div>
+                      <div className="flex items-center gap-1">
+                        <div className="w-3 h-3 rounded-full bg-blue-100 border border-blue-200 flex items-center justify-center">
+                          <Volume2 className="w-2 h-2 text-blue-600" />
+                        </div>
+                        <span>自动播放：控制是否自动播放语音</span>
+                      </div>
+                      {isPlayingAudio && (
+                        <div className="flex items-center gap-1">
+                          <div className="w-3 h-3 rounded-full bg-red-100 border border-red-200 flex items-center justify-center">
+                            <Square className="w-2 h-2 text-red-600" />
+                          </div>
+                          <span>停止播放：立即停止当前语音</span>
+                        </div>
+                      )}
+                    </>
                   )}
                 </div>
               </div>

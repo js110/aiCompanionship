@@ -16,3 +16,10 @@ httpx==0.25.1
 redis==5.0.1
 celery==5.3.4
 python-multipart==0.0.6
+psutil==5.9.8
+livekit>=0.13.0
+livekit-agents>=0.10.0
+
+# ---- 可选依赖（未安装不影响核心功能，服务自动降级）----
+# 本地音色克隆（需GPU或Apple Silicon，模型约1GB）：
+#   pip install torch torchaudio && pip install voxcpm

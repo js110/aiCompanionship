@@ -10,8 +10,16 @@ logger = logging.getLogger(__name__)
 
 class LLMService:
     def __init__(self, config: LLMConfig = None):
-        self.config = config or LLMConfig()
+        self.config = config or LLMConfig(model=settings.deepseek_model)
         self.client = httpx.AsyncClient(timeout=30.0)
+
+    @property
+    def available(self) -> bool:
+        if self.config.provider == LLMProvider.DEEPSEEK:
+            return bool(settings.deepseek_api_key)
+        if self.config.provider == LLMProvider.ZHIPU:
+            return bool(settings.zhipu_api_key)
+        return False
         
     async def chat_completion(
         self, 
@@ -19,17 +27,73 @@ class LLMService:
         stream: bool = False
     ) -> AsyncGenerator[str, None]:
         """调用LLM API进行对话"""
-        if self.config.provider == LLMProvider.ZHIPU:
+        if self.config.provider == LLMProvider.DEEPSEEK:
+            async for chunk in self._call_deepseek(messages, stream):
+                yield chunk
+        elif self.config.provider == LLMProvider.ZHIPU:
             async for chunk in self._call_zhipu(messages, stream):
-                yield chunk
-        elif self.config.provider == LLMProvider.BAIDU:
-            async for chunk in self._call_baidu(messages, stream):
-                yield chunk
-        elif self.config.provider == LLMProvider.ALIYUN:
-            async for chunk in self._call_aliyun(messages, stream):
                 yield chunk
         else:
             raise ValueError(f"Unsupported LLM provider: {self.config.provider}")
+
+    async def _call_deepseek(
+        self,
+        messages: List[Message],
+        stream: bool,
+    ) -> AsyncGenerator[str, None]:
+        """调用 DeepSeek OpenAI 兼容的 Chat Completions API。"""
+        if not settings.deepseek_api_key:
+            raise ValueError("DEEPSEEK_API_KEY not configured")
+
+        url = f"{settings.deepseek_api_base_url.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {settings.deepseek_api_key}",
+            "Content-Type": "application/json",
+        }
+        payload = {
+            "model": self.config.model,
+            "messages": [
+                {"role": message.role.value, "content": message.content}
+                for message in messages
+            ],
+            "temperature": self.config.temperature,
+            "max_tokens": self.config.max_tokens,
+            "stream": stream,
+        }
+
+        try:
+            if stream:
+                async with self.client.stream("POST", url, headers=headers, json=payload) as response:
+                    response.raise_for_status()
+                    async for line in response.aiter_lines():
+                        if not line.startswith("data: "):
+                            continue
+                        data = line[6:].strip()
+                        if data == "[DONE]":
+                            break
+                        try:
+                            event = json.loads(data)
+                        except json.JSONDecodeError:
+                            continue
+                        choices = event.get("choices") or []
+                        if choices:
+                            content = choices[0].get("delta", {}).get("content")
+                            if content:
+                                yield content
+            else:
+                response = await self.client.post(url, headers=headers, json=payload)
+                response.raise_for_status()
+                result = response.json()
+                choices = result.get("choices") or []
+                if not choices:
+                    raise ValueError("DeepSeek response did not contain choices")
+                content = choices[0].get("message", {}).get("content")
+                if not content:
+                    raise ValueError("DeepSeek response did not contain message content")
+                yield content
+        except Exception as error:
+            logger.error("DeepSeek API error: %s", error)
+            raise
     
     async def _call_zhipu(self, messages: List[Message], stream: bool) -> AsyncGenerator[str, None]:
         """调用智谱AI API"""
@@ -83,77 +147,67 @@ class LLMService:
             logger.error(f"Zhipu API error: {e}")
             raise
     
-    async def _call_baidu(self, messages: List[Message], stream: bool) -> AsyncGenerator[str, None]:
-        """调用百度文心一言API"""
-        if not settings.baidu_api_key or not settings.baidu_secret_key:
-            raise ValueError("BAIDU_API_KEY or BAIDU_SECRET_KEY not configured")
-            
-        # 获取access token
-        token_url = f"https://aip.baidubce.com/oauth/2.0/token"
-        token_params = {
-            "grant_type": "client_credentials",
-            "client_id": settings.baidu_api_key,
-            "client_secret": settings.baidu_secret_key
+    async def vision_chat(
+        self,
+        image_base64: str,
+        media_type: str,
+        prompt: str,
+        history: Optional[List[Dict[str, Any]]] = None,
+    ) -> str:
+        """带图像输入的对话（OpenAI兼容vision格式，走DeepSeek视觉模型）。
+
+        media_type 例如 "image/jpeg"、"image/png"。
+        history 可选：此前对话的消息列表（纯文本）。
+        """
+        if not settings.deepseek_api_key:
+            raise ValueError("DEEPSEEK_API_KEY not configured")
+
+        url = f"{settings.deepseek_api_base_url.rstrip('/')}/chat/completions"
+        headers = {
+            "Authorization": f"Bearer {settings.deepseek_api_key}",
+            "Content-Type": "application/json",
         }
-        
-        try:
-            token_resp = await self.client.post(token_url, params=token_params)
-            token_resp.raise_for_status()
-            token_data = token_resp.json()
-            access_token = token_data.get("access_token")
-            
-            if not access_token:
-                raise ValueError("Failed to get access token")
-                
-            url = f"https://aip.baidubce.com/rpc/2.0/ai_custom/v1/wenxinworkshop/chat/completions"
-            
-            formatted_messages = [
-                {"role": msg.role.value, "content": msg.content}
-                for msg in messages
-            ]
-            
-            data = {
-                "messages": formatted_messages,
-                "temperature": self.config.temperature,
-                "max_output_tokens": self.config.max_tokens,
-                "stream": stream
+
+        messages: List[Dict[str, Any]] = []
+        if self.config.provider == LLMProvider.DEEPSEEK:
+            pass  # 模型名由config.model决定（deepseek-v4-flash-vision-exp）
+        if history:
+            messages.extend(history)
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {"type": "text", "text": prompt},
+                    {
+                        "type": "image_url",
+                        "image_url": {"url": f"data:{media_type};base64,{image_base64}"},
+                    },
+                ],
             }
-            
-            params = {"access_token": access_token}
-            
-            if stream:
-                # 百度流式API调用
-                async with self.client.stream("POST", url, params=params, json=data) as response:
-                    response.raise_for_status()
-                    async for line in response.aiter_lines():
-                        if line.startswith("data: "):
-                            chunk = line[6:]
-                            try:
-                                chunk_data = json.loads(chunk)
-                                if "result" in chunk_data:
-                                    yield chunk_data["result"]
-                            except json.JSONDecodeError:
-                                continue
-            else:
-                response = await self.client.post(url, params=params, json=data)
-                response.raise_for_status()
-                result = response.json()
-                if "result" in result:
-                    yield result["result"]
-                    
-        except Exception as e:
-            logger.error(f"Baidu API error: {e}")
+        )
+
+        payload = {
+            "model": self.config.model,
+            "messages": messages,
+            "temperature": self.config.temperature,
+            "max_tokens": self.config.max_tokens,
+            "stream": False,
+        }
+
+        try:
+            response = await self.client.post(url, headers=headers, json=payload)
+            response.raise_for_status()
+            result = response.json()
+            choices = result.get("choices") or []
+            if not choices:
+                raise ValueError("Vision response did not contain choices")
+            content = choices[0].get("message", {}).get("content")
+            if not content:
+                raise ValueError("Vision response did not contain content")
+            return content
+        except Exception as error:
+            logger.error("Vision API error: %s", error)
             raise
-    
-    async def _call_aliyun(self, messages: List[Message], stream: bool) -> AsyncGenerator[str, None]:
-        """调用阿里通义千问API"""
-        if not settings.aliyun_access_key_id or not settings.aliyun_access_key_secret:
-            raise ValueError("ALIYUN_ACCESS_KEY_ID or ALIYUN_ACCESS_KEY_SECRET not configured")
-            
-        # 阿里云API调用逻辑
-        # 这里需要实现阿里云API的具体调用
-        # 暂时返回模拟数据
-        yield "这是来自阿里通义千问的回复（模拟）。请配置阿里云API密钥以使用完整功能。"
-    
+
     async def close(self):
         await self.client.aclose()

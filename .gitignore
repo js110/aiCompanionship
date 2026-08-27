@@ -10,8 +10,8 @@ dist/
 downloads/
 eggs/
 .eggs/
-lib/
-lib64/
+/lib/
+/lib64/
 parts/
 sdist/
 var/
@@ -68,11 +68,10 @@ backend/venv/
 backend/voice_clones/
 backend/voice_samples/
 
-# Test files
+# Temporary test artifacts
 *.log
 *.tmp
 *.temp
-test_*.py
 test_*.html
 serve_test.py
 dump.rdb
@@ -88,8 +87,14 @@ dump.rdb
 *.m4a
 *.ogg
 
-# Models
-models/
+# Downloaded model artifacts at the repository root
+/models/
 
 # Docker
 docker-compose.override.yml
+
+# Runtime persona storage
+backend/data/
+
+# Local voice clone data (reference audio + registry)
+backend/voice_clones/

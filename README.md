@@ -1,14 +1,27 @@
-# AI Companion - 智能陪伴助手
+# AI Companion - 智能陪伴助手 v2.0
 
-一个能够从对话中学习、支持语音交互的AI陪伴机器人，可以模拟特定人物的声音，提供情感陪伴。
+一个能够从对话中学习、支持实时语音交互的AI陪伴机器人，可以模拟特定人物的声音，提供情感陪伴。
 
 ## 项目概述
 
 这是一个全栈AI应用，包含：
 - **后端**: FastAPI + Python，集成国产LLM API
 - **前端**: React + TypeScript，现代化聊天界面
-- **核心功能**: 对话记忆、语音识别、语音合成、声音克隆
+- **核心功能**: 对话记忆、实时语音对话、声音克隆
 - **部署**: Docker容器化，支持本地和云端部署
+
+## v2.0 新特性
+
+### 🚀 实时语音对话（LiveKit集成）
+- **全双工语音交互**: 像打电话一样与AI实时对话
+- **延迟低于1秒**: 基于WebRTC的实时音视频传输
+- **声音克隆**: 支持Noiz.ai音色克隆（15-45秒音频素材）
+- **自然对话**: AI能够实时响应，支持打断和连续对话
+
+### 🎯 架构升级
+- **LiveKit框架**: 专业级实时音视频解决方案
+- **模块化设计**: 更清晰的代码结构和依赖管理
+- **性能优化**: 更低的延迟和更好的用户体验
 
 ## 功能特性
 
@@ -23,19 +36,19 @@
 - 长期记忆用户偏好和重要信息
 
 ### 🎤 语音交互
-- 语音输入（Speech-to-Text）
-- 语音回复（Text-to-Speech）
-- 支持实时语音对话
+- **实时语音对话**: 基于LiveKit的全双工语音交互
+- **语音输入**: 传统模式下的语音识别
+- **语音回复**: AI生成的语音回复
 
 ### 🎭 声音克隆
-- 支持训练自定义声音模型
-- 可模拟特定人物的声音
+- 支持Noiz.ai音色克隆服务
+- 用15-45秒的语音素材克隆任何人的声音
 - 多种预设声音可选
 
 ### 🔄 实时通信
 - WebSocket双向通信
 - Server-Sent Events流式响应
-- 实时打字机效果
+- LiveKit实时音视频流
 
 ## 快速开始
 
@@ -44,11 +57,12 @@
 - Node.js 18+
 - Redis（可选，用于缓存）
 - Docker（可选，用于容器化部署）
+- LiveKit Server（可选，用于实时语音对话）
 
 ### 1. 克隆项目
 ```bash
 git clone <repository-url>
-cd yuyin
+cd aiCompanionship
 ```
 
 ### 2. 配置API密钥
@@ -59,9 +73,11 @@ cp .env.example .env
 ```
 
 需要配置的API密钥：
+- DeepSeek API Key（默认使用 `deepseek-v4-flash-vision-exp`）
+- Xiaomi MiMo API Key（语音识别与语音合成）
 - 智谱AI API Key
-- 百度语音API Key（可选）
-- 阿里云语音合成（可选）
+- Noiz.ai API Key（声音克隆）
+- LiveKit API密钥（实时语音对话，可选）
 
 ### 3. 启动后端服务
 ```bash
@@ -78,7 +94,16 @@ npm run dev
 ```
 前端将在 http://localhost:3000 启动
 
-### 5. 使用Docker（推荐）
+### 5. 启动LiveKit Server（可选）
+```bash
+# 安装LiveKit Server
+brew install livekit
+
+# 启动LiveKit Server
+livekit-server --dev
+```
+
+### 6. 使用Docker（推荐）
 ```bash
 # 使用Docker Compose启动所有服务
 docker-compose up -d
@@ -90,14 +115,14 @@ docker-compose logs -f
 ## 项目结构
 
 ```
-yuyin/
+aiCompanionship/
 ├── backend/                 # FastAPI后端
 │   ├── api/                # API路由
 │   ├── services/           # 业务逻辑服务
 │   │   ├── llm_service.py      # LLM服务
 │   │   ├── memory_service.py   # 记忆服务
 │   │   ├── voice_service.py    # 语音服务
-│   │   ├── voice_clone_service.py # 声音克隆
+│   │   ├── livekit_agent.py    # LiveKit实时语音Agent
 │   │   └── streaming_service.py   # 流式服务
 │   ├── models/             # 数据模型
 │   ├── config.py           # 配置管理
@@ -108,12 +133,16 @@ yuyin/
 ├── frontend/               # React前端
 │   ├── src/
 │   │   ├── components/     # React组件
+│   │   │   ├── LiveKitVoiceChat.tsx  # LiveKit语音对话组件
+│   │   │   └── ...
+│   │   ├── hooks/          # React Hooks
+│   │   │   ├── useLiveKit.ts  # LiveKit Hook
+│   │   │   └── ...
 │   │   ├── lib/           # 工具函数
 │   │   ├── types.ts       # TypeScript类型
 │   │   └── App.tsx        # 主应用
 │   ├── package.json       # Node.js依赖
 │   └── Dockerfile         # Docker配置
-├── models/                 # 模型文件
 ├── voice_samples/          # 声音样本
 ├── docker-compose.yml      # Docker Compose配置
 └── README.md              # 项目文档
@@ -139,6 +168,12 @@ yuyin/
 - `POST /stream/conversation/sse` - SSE流式对话
 - `POST /stream/voice` - 流式语音合成
 
+#### 语音克隆API
+- `POST /api/voice-clone` - 创建语音克隆
+- `GET /api/voice-clone` - 列出语音克隆
+- `GET /api/voice-clone/{voice_id}` - 获取语音克隆详情
+- `DELETE /api/voice-clone/{voice_id}` - 删除语音克隆
+
 #### 系统API
 - `GET /health` - 健康检查
 - `GET /api/statistics` - 系统统计
@@ -148,13 +183,26 @@ yuyin/
 ### 后端配置（backend/.env）
 ```env
 # LLM API配置
+DEEPSEEK_API_KEY=your_deepseek_api_key
+DEEPSEEK_API_BASE_URL=https://api.deepseek.com
+DEEPSEEK_MODEL=deepseek-v4-flash-vision-exp
 ZHIPU_API_KEY=your_zhipu_api_key
-BAIDU_API_KEY=your_baidu_api_key
-BAIDU_SECRET_KEY=your_baidu_secret_key
 
 # 语音API配置
-BAIDU_SPEECH_API_KEY=your_baidu_speech_api_key
-BAIDU_SPEECH_SECRET_KEY=your_baidu_speech_secret_key
+MIMO_API_KEY=your_mimo_api_key
+MIMO_API_BASE_URL=https://api.xiaomimimo.com/v1
+MIMO_ASR_MODEL=mimo-v2.5-asr
+MIMO_TTS_MODEL=mimo-v2.5-tts
+MIMO_TTS_VOICE=mimo_default
+
+# Noiz.ai语音克隆配置
+NOIZ_API_KEY=your_noiz_api_key
+NOIZ_API_BASE_URL=https://api.noiz.ai/v1
+
+# LiveKit配置（可选）
+LIVEKIT_URL=ws://localhost:7880
+LIVEKIT_API_KEY=your_livekit_api_key
+LIVEKIT_API_SECRET=your_livekit_api_secret
 
 # 应用配置
 DEBUG=true
@@ -162,16 +210,56 @@ PORT=8000
 CORS_ORIGINS=http://localhost:3000
 ```
 
-### 前端配置（frontend/vite.config.ts）
+### 前端配置（frontend/.env）
+```env
+# LiveKit配置
+VITE_LIVEKIT_URL=ws://localhost:7880
+VITE_LIVEKIT_TOKEN=your_livekit_token
+```
+
+## LiveKit实时语音对话使用指南
+
+### 1. 安装LiveKit Server
+```bash
+# macOS
+brew install livekit
+
+# Linux
+curl -sSL https://get.livekit.io | bash
+
+# 或使用Docker
+docker run --rm -p 7880:7880 livekit/livekit-server --dev
+```
+
+### 2. 配置LiveKit
+在 `backend/.env` 中添加：
+```env
+LIVEKIT_URL=ws://localhost:7880
+LIVEKIT_API_KEY=your_api_key
+LIVEKIT_API_SECRET=your_api_secret
+```
+
+### 3. 生成LiveKit Token
+```python
+from livekit import api
+
+token = api.AccessToken(api_key, api_secret) \
+    .with_identity("user-identity") \
+    .with_name("User Name") \
+    .with_grants(api.VideoGrants(
+        room_join=True,
+        room="my-room"
+    )).to_jwt()
+```
+
+### 4. 前端集成
 ```typescript
-server: {
-  proxy: {
-    '/api': {
-      target: 'http://localhost:8000',
-      changeOrigin: true,
-    }
-  }
-}
+import useLiveKit from './hooks/useLiveKit';
+
+const { connect, disconnect, toggleMicrophone } = useLiveKit(
+  'ws://localhost:7880',
+  'your-token'
+);
 ```
 
 ## 声音克隆使用指南
@@ -181,228 +269,27 @@ server: {
 - 保存为WAV格式，采样率16kHz
 - 确保录音环境安静，无背景噪音
 
-### 2. 训练声音模型
+### 2. 创建声音克隆
 ```bash
-# 通过API训练
-curl -X POST http://localhost:8000/api/voice/train \
-  -F "audio_files=@sample1.wav" \
-  -F "audio_files=@sample2.wav" \
-  -F "transcripts=这是第一段录音" \
-  -F "transcripts=这是第二段录音" \
-  -F "model_name=my_voice"
-```
-
-### 3. 使用自定义声音
-```bash
-# 使用自定义声音进行TTS
-curl -X POST http://localhost:8000/api/tts \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "你好，我是你的AI陪伴助手",
-    "voice_model": "custom_my_voice"
-  }'
-```
-
-## 百度大模型声音复刻使用指南
-
-百度大模型声音复刻是使用全新自研语音大模型算法打造的轻量级音色定制方案。用户只需录制5秒的音频，即可极速复刻音色。
-
-### 功能特点
-- **极速复刻**: 最低5秒即可完成高品质复刻
-- **自定义文本复刻**: 无需指定音频文本，实现自由复刻
-- **方言支持**: 支持河南话、上海话、四川话、湖南话、贵州话
-- **精准还原**: 精准还原音色特点、说话风格、韵律起伏
-
-### 1. 获取训练文本（可选，用于指定文本复刻）
-```bash
-# 获取训练文本
-curl -X GET "http://localhost:8000/api/baidu-voice-clone/training-text"
-```
-
-### 2. 分析音频是否适合克隆
-```bash
-# 上传音频进行分析
-curl -X POST "http://localhost:8000/api/baidu-voice-clone/analyze-audio" \
-  -F "file=@your_audio.wav"
-```
-
-### 3. 创建百度声音克隆
-```bash
-# 创建百度声音克隆
-curl -X POST "http://localhost:8000/api/voice-clone" \
+# 通过API创建克隆
+curl -X POST http://localhost:8000/api/voice-clone \
   -H "Content-Type: application/json" \
   -d '{
     "audio_data": "base64编码的音频数据",
     "voice_name": "我的声音",
-    "description": "温柔的女声",
-    "provider": "baidu",
-    "text_id": "可选训练文本ID"
+    "description": "温柔的女声"
   }'
 ```
 
-### 4. 使用百度克隆声音进行语音合成
+### 3. 使用克隆声音
 ```bash
-# 使用百度克隆声音
-curl -X POST "http://localhost:8000/api/tts" \
+# 使用克隆声音进行TTS
+curl -X POST http://localhost:8000/api/tts \
   -H "Content-Type: application/json" \
   -d '{
-    "text": "你好，这是用我的克隆声音说的话",
-    "voice_id": "baidu_123456",  # 百度克隆声音ID（baidu_前缀）
-    "speed": 1.0,
-    "pitch": 1.0,
-    "volume": 1.0,
-    "dialect": "zh-CN-henan",  # 可选方言
-    "media_type": "mp3"
+    "text": "你好，我是你的AI陪伴助手",
+    "voice_id": "noiz_123456"
   }'
-```
-
-### 5. 管理克隆声音
-```bash
-# 列出所有克隆声音
-curl -X GET "http://localhost:8000/api/voice-clone?provider=baidu"
-
-# 获取克隆声音详情
-curl -X GET "http://localhost:8000/api/voice-clone/baidu_123456"
-
-# 删除克隆声音
-curl -X DELETE "http://localhost:8000/api/voice-clone/baidu_123456"
-```
-
-### 6. 获取支持的方言
-```bash
-# 获取支持的方言列表
-curl -X GET "http://localhost:8000/api/baidu-voice-clone/dialects"
-```
-
-### 音频要求
-- **格式**: WAV、MP3、OGG、AAC
-- **时长**: 5-20秒（建议10秒左右）
-- **大小**: 5MB以内
-- **采样率**: 16kHz推荐
-- **声道**: 单声道
-- **内容**: 清晰人声，无背景噪音
-
-### 注意事项
-1. 百度声音复刻API需要有效的百度语音API密钥
-2. 创建的克隆声音如果在1年内没有使用会被自动删除
-3. 支持方言迁移功能（如：普通话声音合成河南话）
-4. 建议使用普通话或对应方言进行音色创建以获得最佳效果
-
-## 豆包语音（火山引擎）使用指南
-
-豆包语音是字节跳动火山引擎提供的语音合成服务，支持高质量的文本转语音和声音复刻功能。
-
-### 功能特点
-- **高质量语音合成**: 提供多种发音人，音质清晰自然
-- **声音复刻支持**: 支持自定义声音克隆
-- **混音功能**: 支持多个音色混合合成
-- **情感控制**: 支持情感参数调节
-- **WebSocket流式**: 基于WebSocket的双向流式API
-
-### 1. 配置豆包语音API
-在 `backend/.env` 文件中添加以下配置：
-```env
-# 豆包语音配置（火山引擎）
-DOUBAO_APP_ID=your_doubao_app_id
-DOUBAO_ACCESS_TOKEN=your_doubao_access_token
-DOUBAO_RESOURCE_ID=seed-tts-2.0
-```
-
-### 2. 使用豆包语音进行TTS
-```bash
-# 使用豆包语音进行TTS
-curl -X POST "http://localhost:8000/api/tts" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "你好，这是豆包语音测试",
-    "voice_id": "doubao_default",  # 使用豆包语音
-    "speed": 1.0,
-    "pitch": 1.0
-  }'
-```
-
-### 3. 创建豆包语音克隆
-```bash
-# 创建豆包语音克隆
-curl -X POST "http://localhost:8000/api/voice-clone" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "audio_data": "base64编码的音频数据",
-    "voice_name": "我的豆包声音",
-    "description": "使用豆包语音克隆",
-    "provider": "doubao"
-  }'
-```
-
-### 4. 使用豆包克隆声音
-```bash
-# 使用豆包克隆声音
-curl -X POST "http://localhost:8000/api/tts" \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "你好，这是用我的豆包克隆声音说的话",
-    "voice_id": "doubao_clone_123",  # 豆包克隆声音ID（doubao_前缀）
-    "speed": 1.0,
-    "pitch": 1.0
-  }'
-```
-
-### 5. 管理豆包克隆声音
-```bash
-# 列出豆包克隆声音
-curl -X GET "http://localhost:8000/api/voice-clone?provider=doubao"
-
-# 获取豆包克隆声音详情
-curl -X GET "http://localhost:8000/api/voice-clone/doubao_clone_123"
-
-# 删除豆包克隆声音
-curl -X DELETE "http://localhost:8000/api/voice-clone/doubao_clone_123"
-```
-
-### 6. 获取可用发音人
-```bash
-# 获取豆包语音支持的发音人列表
-# 注意：此功能需要调用豆包语音API，当前为模拟实现
-```
-
-### 音频要求
-- **格式**: WAV、MP3等常见格式
-- **时长**: 建议5-20秒
-- **采样率**: 16kHz推荐
-- **声道**: 单声道推荐
-- **内容**: 清晰人声，无背景噪音
-
-### 注意事项
-1. 豆包语音API需要有效的App ID和Access Token
-2. 声音复刻功能可能需要额外的资源ID配置
-3. WebSocket连接需要保持活跃状态
-4. 建议使用普通话进行音色创建以获得最佳效果
-
-## 开发指南
-
-### 添加新功能
-
-#### 后端开发
-1. 在 `services/` 目录下创建新的服务类
-2. 在 `api/` 目录下添加路由
-3. 在 `models/schemas.py` 中定义数据模型
-4. 更新 `requirements.txt` 添加依赖
-
-#### 前端开发
-1. 在 `src/components/` 下创建React组件
-2. 在 `src/lib/api.ts` 中添加API调用
-3. 在 `src/types.ts` 中定义TypeScript类型
-4. 更新 `package.json` 添加依赖
-
-### 测试
-```bash
-# 后端测试
-cd backend
-python -m pytest tests/
-
-# 前端测试
-cd frontend
-npm test
 ```
 
 ## 部署指南
@@ -449,24 +336,40 @@ CHROMA_PERSIST_DIRECTORY=./chroma_db
 ZHIPU_API_KEY=your_zhipu_api_key
 BAIDU_API_KEY=your_baidu_api_key
 BAIDU_SECRET_KEY=your_baidu_secret_key
-ALIYUN_ACCESS_KEY_ID=your_aliyun_access_key_id
-ALIYUN_ACCESS_KEY_SECRET=your_aliyun_access_key_secret
 
-# 语音API配置（百度声音复刻必需）
-BAIDU_SPEECH_API_KEY=your_baidu_speech_api_key
-BAIDU_SPEECH_SECRET_KEY=your_baidu_speech_secret_key
-ALIYUN_TTS_APP_KEY=your_aliyun_tts_app_key
+# 语音API配置
+MIMO_API_KEY=your_mimo_api_key
 
-# 声音克隆配置
-VOICE_CLONE_ENABLED=true
-DEFAULT_VOICE_MODEL=baidu_standard
+# Noiz.ai配置
+NOIZ_API_KEY=your_noiz_api_key
+
+# LiveKit配置
+LIVEKIT_URL=wss://your-livekit-server.com
+LIVEKIT_API_KEY=your_livekit_api_key
+LIVEKIT_API_SECRET=your_livekit_api_secret
 ```
 
 ## 故障排除
 
 ### 常见问题
 
-1. **后端启动失败**
+1. **LiveKit连接失败**
+   ```bash
+   # 检查LiveKit Server是否运行
+   curl http://localhost:7880
+   
+   # 检查API密钥配置
+   # 确保LIVEKIT_API_KEY和LIVEKIT_API_SECRET正确
+   ```
+
+2. **语音克隆失败**
+   ```bash
+   # 检查Noiz.ai API密钥
+   # 确保音频格式正确（WAV, 16kHz）
+   # 检查音频质量（建议15-45秒）
+   ```
+
+3. **后端启动失败**
    ```bash
    # 检查Python版本
    python --version
@@ -478,27 +381,13 @@ DEFAULT_VOICE_MODEL=baidu_standard
    lsof -i :8000
    ```
 
-2. **前端无法连接后端**
+4. **前端无法连接后端**
    ```bash
    # 检查后端是否运行
    curl http://localhost:8000/health
    
    # 检查CORS配置
    # 确保CORS_ORIGINS包含前端地址
-   ```
-
-3. **语音功能不可用**
-   ```bash
-   # 检查API密钥配置
-   # 检查网络连接
-   # 检查音频文件权限
-   ```
-
-4. **内存占用过高**
-   ```bash
-   # 调整向量数据库设置
-   # 清理旧的内存数据
-   # 增加系统内存
    ```
 
 ### 日志查看
@@ -522,16 +411,17 @@ tail -f backend/logs/app.log
 3. 启用Gzip压缩响应
 4. 配置合理的超时设置
 
+### LiveKit优化
+1. 启用自适应流（Adaptive Stream）
+2. 启用动态广播（Dynacast）
+3. 优化音频编码参数
+4. 使用合适的音频采样率
+
 ### 前端优化
 1. 启用代码分割（Code Splitting）
 2. 使用CDN加载静态资源
 3. 启用浏览器缓存
 4. 优化图片和音频资源
-
-### 数据库优化
-1. 定期清理旧的内存数据
-2. 创建合适的索引
-3. 使用批量操作减少IO
 
 ## 安全建议
 
@@ -562,6 +452,40 @@ tail -f backend/logs/app.log
 3. 提交更改
 4. 推送到分支
 5. 创建Pull Request
+
+## GPU机器部署（本地音色克隆）
+
+在另一台有显卡的机器上启用 VoxCPM 本地克隆：
+
+```bash
+# 1. 安装PyTorch（按CUDA版本选择，参考 https://pytorch.org/get-started）
+pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
+
+# 2. 安装VoxCPM
+pip install voxcpm
+```
+
+启动后端后访问以下端点自检：
+- `GET /api/system/resources` — 硬件能力诊断（GPU/CPU/内存/能力矩阵）
+- `GET /api/voice-clone/voxcpm/status` — VoxCPM就绪状态（首次合成时自动从HuggingFace下载模型约1GB）
+
+使用流程：
+1. `POST /api/voice-clone/voxcpm` 上传15-45秒参考音频（可传`transcript`文字转写；不传会用MiMo ASR自动提取）
+2. 用返回的`voice_id`（`voxcpm_`前缀）调用 `/api/tts` 或对话接口即可用克隆音色说话
+3. 克隆相似度不佳时可 `PUT /api/voice-clone/voxcpm/{id}/transcript` 补充修正转写
+
+可选环境变量：`VOXCPM_MODEL_ID`、`VOXCPM_INFERENCE_TIMESTEPS`（默认10，越小越快）、`VOXCPM_CFG_VALUE`（默认2.0）
+
+## 人格调优闭环
+
+- 蒸馏：`POST /api/persona/distill` 从聊天记录/直播语料自动生成人格Skill
+- 评估：`POST /api/persona/{id}/evaluate` 探针采样+LLM评审（一致性/自然度/独特性打分）
+- 优化：`POST /api/persona/{id}/optimize` 根据反馈自动调整风格参数并升版本
+- 历史：`GET /api/persona/{id}/history` 查看全部评估与优化记录
+
+## 多模态交互
+
+- 看图聊天：`POST /api/multimodal/image` 上传图片+提问，视觉模型结合当前人格回复，回复记入记忆。前端入口在侧边栏"设置 → 看图聊天"。
 
 ## 许可证
 

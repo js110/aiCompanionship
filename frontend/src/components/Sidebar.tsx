@@ -1,4 +1,4 @@
-import React, { useState, useEffect } from 'react'
+import React, { useCallback, useEffect, useState } from 'react'
 import { 
   MessageSquare, 
   Trash2, 
@@ -9,12 +9,14 @@ import {
   ChevronRight,
   Sparkles,
   Brain,
-  Palette
+  Palette,
+  ImageIcon
 } from 'lucide-react'
 import { api } from '../lib/api'
 import { MemoryItem } from '../types'
 import MemorySettings from './MemorySettings'
 import ReplyStyle from './ReplyStyle'
+import ImageChat from './ImageChat'
 
 interface SidebarProps {
   conversationId: string
@@ -25,15 +27,9 @@ const Sidebar: React.FC<SidebarProps> = ({ conversationId, onClearConversation }
   const [memories, setMemories] = useState<MemoryItem[]>([])
   const [isLoading, setIsLoading] = useState(false)
   const [activeTab, setActiveTab] = useState<'memories' | 'settings'>('memories')
-  const [currentView, setCurrentView] = useState<'main' | 'memory-settings' | 'reply-style'>('main')
+  const [currentView, setCurrentView] = useState<'main' | 'memory-settings' | 'reply-style' | 'image-chat'>('main')
 
-  useEffect(() => {
-    if (conversationId) {
-      loadMemories()
-    }
-  }, [conversationId])
-
-  const loadMemories = async () => {
+  const loadMemories = useCallback(async () => {
     setIsLoading(true)
     try {
       const data = await api.getMemories(conversationId)
@@ -43,7 +39,13 @@ const Sidebar: React.FC<SidebarProps> = ({ conversationId, onClearConversation }
     } finally {
       setIsLoading(false)
     }
-  }
+  }, [conversationId])
+
+  useEffect(() => {
+    if (conversationId) {
+      void loadMemories()
+    }
+  }, [conversationId, loadMemories])
 
   const formatTime = (timestamp: string) => {
     const date = new Date(timestamp)
@@ -100,6 +102,17 @@ const Sidebar: React.FC<SidebarProps> = ({ conversationId, onClearConversation }
         <ReplyStyle
           onBack={handleReplyStyleBack}
           onSave={handleReplyStyleSave}
+        />
+      </div>
+    )
+  }
+
+  if (currentView === 'image-chat') {
+    return (
+      <div className="w-80 h-full">
+        <ImageChat
+          conversationId={conversationId}
+          onBack={() => setCurrentView('main')}
         />
       </div>
     )
@@ -263,6 +276,16 @@ const Sidebar: React.FC<SidebarProps> = ({ conversationId, onClearConversation }
                   <div className="flex items-center space-x-3">
                     <Palette className="w-4 h-4 text-purple-600" />
                     <span className="text-sm text-gray-600">回复风格</span>
+                  </div>
+                  <ChevronRight className="w-4 h-4 text-gray-400" />
+                </button>
+                <button
+                  onClick={() => setCurrentView('image-chat')}
+                  className="w-full flex items-center justify-between p-3 hover:bg-gray-50 rounded-lg transition-colors"
+                >
+                  <div className="flex items-center space-x-3">
+                    <ImageIcon className="w-4 h-4 text-indigo-600" />
+                    <span className="text-sm text-gray-600">看图聊天</span>
                   </div>
                   <ChevronRight className="w-4 h-4 text-gray-400" />
                 </button>

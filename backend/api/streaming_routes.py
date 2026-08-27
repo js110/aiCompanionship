@@ -2,18 +2,39 @@ from fastapi import APIRouter, WebSocket, WebSocketDisconnect, HTTPException
 from fastapi.responses import StreamingResponse
 import json
 import asyncio
-from typing import Dict, Any
+from typing import Optional
 import uuid
 
 from services.streaming_service import StreamingService
-from models.schemas import ConversationRequest
+from services.llm_service import LLMService
+from services.memory_service import MemoryService
+from services.voice_service import VoiceService
+from services.persona_service import PersonaService
+from models.schemas import ConversationRequest, TTSStreamRequest
 
 router = APIRouter(prefix="/stream", tags=["streaming"])
-streaming_service = StreamingService()
+streaming_service: Optional[StreamingService] = None
+
+
+def configure_streaming_service(
+    llm_service: LLMService,
+    memory_service: MemoryService,
+    voice_service: VoiceService,
+    persona_service: Optional[PersonaService] = None,
+) -> None:
+    global streaming_service
+    streaming_service = StreamingService(llm_service, memory_service, voice_service, persona_service)
+
+
+def get_streaming_service() -> StreamingService:
+    if streaming_service is None:
+        raise HTTPException(status_code=503, detail="Streaming service not available")
+    return streaming_service
 
 @router.websocket("/conversation")
 async def websocket_stream_conversation(websocket: WebSocket):
     """WebSocket流式对话"""
+    service = get_streaming_service()
     await websocket.accept()
     stream_id = str(uuid.uuid4())
     
@@ -27,7 +48,7 @@ async def websocket_stream_conversation(websocket: WebSocket):
             request = ConversationRequest(**message_data)
             
             # 开始流式处理
-            async for chunk in streaming_service.stream_conversation(
+            async for chunk in service.stream_conversation(
                 message=request.message,
                 conversation_id=request.conversation_id,
                 include_voice=request.voice_input
@@ -43,11 +64,12 @@ async def websocket_stream_conversation(websocket: WebSocket):
 @router.post("/conversation/sse")
 async def sse_stream_conversation(request: ConversationRequest):
     """Server-Sent Events流式对话"""
+    service = get_streaming_service()
     
     async def event_generator():
         """事件生成器"""
         try:
-            async for chunk in streaming_service.stream_conversation(
+            async for chunk in service.stream_conversation(
                 message=request.message,
                 conversation_id=request.conversation_id,
                 include_voice=request.voice_input
@@ -77,29 +99,24 @@ async def sse_stream_conversation(request: ConversationRequest):
     )
 
 @router.post("/voice")
-async def stream_voice_synthesis(
-    text: str,
-    voice_model: str = "default",
-    speed: float = 1.0,
-    pitch: float = 1.0
-):
-    """流式语音合成"""
+async def stream_voice_synthesis(request: TTSStreamRequest):
+    """流式语音合成：文本按句分块，逐块返回MP3字节流"""
+    service = get_streaming_service()
     
     async def audio_generator():
         """音频生成器"""
         try:
-            async for audio_chunk in streaming_service.stream_voice_synthesis(
-                text=text,
-                voice_model=voice_model,
-                speed=speed,
-                pitch=pitch
+            async for audio_chunk in service.stream_voice_synthesis(
+                text=request.text,
+                voice_model=request.voice_model,
+                voice_id=request.voice_id,
+                speed=request.speed,
             ):
                 if audio_chunk:
                     yield audio_chunk
                     
         except Exception as e:
             print(f"语音合成流错误: {e}")
-            # 返回空音频或错误信息
     
     return StreamingResponse(
         audio_generator(),
@@ -110,11 +127,12 @@ async def stream_voice_synthesis(
         }
     )
 
-@router.post("/stream/{stream_id}/cancel")
+@router.post("/{stream_id}/cancel")
 async def cancel_stream(stream_id: str):
     """取消流式处理"""
+    service = get_streaming_service()
     try:
-        await streaming_service.cancel_stream(stream_id)
+        await service.cancel_stream(stream_id)
         return {"status": "cancelled", "stream_id": stream_id}
     except Exception as e:
         raise HTTPException(status_code=404, detail=f"Stream not found: {e}")
@@ -122,8 +140,9 @@ async def cancel_stream(stream_id: str):
 @router.get("/status")
 async def get_streaming_status():
     """获取流式服务状态"""
+    service = get_streaming_service()
     return {
-        "active_streams": len(streaming_service.active_streams),
+        "active_streams": len(service.active_streams),
         "service_available": True,
         "supported_protocols": ["websocket", "sse"]
     }
