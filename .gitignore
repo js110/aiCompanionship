@@ -98,3 +98,8 @@ backend/data/
 
 # Local voice clone data (reference audio + registry)
 backend/voice_clones/
+
+# Local development databases and environments
+.venv/
+.ruff_cache/
+*.sqlite3-*

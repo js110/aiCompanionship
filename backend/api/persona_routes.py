@@ -1,27 +1,35 @@
+import logging
+import sqlite3
+
 from fastapi import APIRouter, HTTPException
 
 from models.schemas import (
-    PersonaCreateRequest,
-    PersonaUpdateRequest,
-    PersonaListResponse,
     ActivePersonaResponse,
+    NoteRequest,
+    PersonaCreateRequest,
     PersonaDistillRequest,
-    PersonaSkill,
-    PersonaOptimizeRequest,
     PersonaHistoryResponse,
+    PersonaListResponse,
+    PersonaOptimizeRequest,
+    PersonaSkill,
+    PersonaUpdateRequest,
 )
+from services.dialects import DIALECTS
+from services.memory_service import MemoryService
 from services.persona_service import PersonaService
-import logging
+from services.voice_service import purge_conversation_audio
 
 logger = logging.getLogger(__name__)
 
 router = APIRouter(prefix="/api/persona", tags=["persona"])
 
 persona_service: PersonaService | None = None
+memory_service: MemoryService | None = None
 
 
-def configure_persona_service(service: PersonaService) -> None:
-    global persona_service
+def configure_persona_service(service: PersonaService, memory: MemoryService) -> None:
+    global persona_service, memory_service
+    memory_service = memory
     persona_service = service
 
 
@@ -114,6 +122,60 @@ async def persona_history(persona_id: str):
     )
 
 
+@router.get("/dialects")
+async def dialects():
+    return [{"id": key, "name": label, "example": sample} for key, (label, sample) in DIALECTS.items()]
+
+
+def journal_for(persona_id: str):
+    if not get_persona_service().get_persona(persona_id):
+        raise HTTPException(404, "伴侣不存在")
+    if memory_service is None:
+        raise HTTPException(503, "记忆服务尚未启动")
+    return memory_service.journal
+
+
+@router.get("/{persona_id}/notes")
+async def read_notes(persona_id: str):
+    return journal_for(persona_id).list_notes(persona_id)
+
+
+@router.post("/{persona_id}/notes")
+async def add_note(persona_id: str, request: NoteRequest):
+    journal = journal_for(persona_id)
+    if not journal.save(persona_id, request):
+        raise HTTPException(409, "已经记过这件事了")
+    return journal.list_notes(persona_id)
+
+
+@router.put("/{persona_id}/notes/{note_id}")
+async def edit_note(persona_id: str, note_id: str, request: NoteRequest):
+    journal = journal_for(persona_id)
+    try:
+        if not journal.save(persona_id, request, note_id=note_id):
+            raise HTTPException(404, "记忆不存在")
+    except sqlite3.IntegrityError:
+        raise HTTPException(409, "已经记过这件事了")
+    return journal.list_notes(persona_id)
+
+
+@router.delete("/{persona_id}/notes/{note_id}")
+async def remove_note(persona_id: str, note_id: str):
+    journal = journal_for(persona_id)
+    if not journal.remove(persona_id, note_id):
+        raise HTTPException(404, "记忆不存在")
+    return journal.list_notes(persona_id)
+
+
+@router.delete("/{persona_id}/memory")
+async def forget_all(persona_id: str):
+    journal = journal_for(persona_id)
+    memory_service.clear_conversation_memories(None, persona_id)
+    journal.remove(persona_id)
+    purge_conversation_audio(persona_id, None)
+    return {"success": True}
+
+
 @router.get("/{persona_id}")
 async def get_persona(persona_id: str):
     persona = get_persona_service().get_persona(persona_id)
@@ -134,6 +196,9 @@ async def update_persona(persona_id: str, request: PersonaUpdateRequest):
 async def delete_persona(persona_id: str):
     service = get_persona_service()
     try:
+        persona = service.get_persona(persona_id)
+        if persona and not persona.is_builtin:
+            await forget_all(persona_id)
         success = service.delete_persona(persona_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))

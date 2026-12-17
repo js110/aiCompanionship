@@ -4,10 +4,12 @@ import { api } from '../lib/api'
 
 interface ImageChatProps {
   conversationId: string
+  personaId: string
+  onSent: () => void
   onBack: () => void
 }
 
-const ImageChat: React.FC<ImageChatProps> = ({ conversationId, onBack }) => {
+const ImageChat: React.FC<ImageChatProps> = ({ conversationId, personaId, onSent, onBack }) => {
   const [file, setFile] = useState<File | null>(null)
   const [previewUrl, setPreviewUrl] = useState<string>('')
   const [prompt, setPrompt] = useState('请描述这张图片，并和我聊聊它')
@@ -44,7 +46,8 @@ const ImageChat: React.FC<ImageChatProps> = ({ conversationId, onBack }) => {
     setError(null)
     setReply('')
     try {
-      const result = await api.visionChat(file, prompt, conversationId)
+      const result = await api.visionChat(file, prompt, conversationId, personaId)
+      onSent()
       setReply(result.reply)
     } catch (e: any) {
       console.error('视觉对话失败:', e)

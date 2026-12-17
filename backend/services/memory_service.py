@@ -1,220 +1,189 @@
-import uuid
-from typing import List, Dict, Any, Optional
-from models.schemas import MemoryItem, Message
-from config import settings
-import logging
+"""One store for saved notes and recent chats, with optional semantic recall."""
 
-try:
-    import chromadb
-    from chromadb.config import Settings as ChromaSettings
-    from sentence_transformers import SentenceTransformer
-except ImportError:
-    chromadb = None
-    ChromaSettings = None
-    SentenceTransformer = None
+import json
+import logging
+import re
+from contextlib import closing
+from typing import Optional
+
+from config import settings
+from models.schemas import MemoryItem, Message, MessageRole, PersonaSkill
+from services.journal import Journal, extract_note
 
 logger = logging.getLogger(__name__)
 
+
 class MemoryService:
     def __init__(self):
-        self.embedding_enabled = chromadb is not None and SentenceTransformer is not None
+        self.journal = Journal(settings.memory_db)
         self.embedding_model = None
         self.collection = None
-        self._fallback_memories: List[MemoryItem] = []
-
-        if not self.embedding_enabled:
-            logger.warning("Vector dependencies are unavailable; using in-memory recall")
+        self.embedding_enabled = False
+        if not settings.vector_memory:
             return
-
         try:
+            import chromadb
+            from chromadb.config import Settings
+            from sentence_transformers import SentenceTransformer
+
             self.embedding_model = SentenceTransformer(settings.embedding_model)
-            logger.info(f"Embedding model loaded: {settings.embedding_model}")
-        except Exception as e:
-            logger.warning(f"Failed to load embedding model: {e}")
-            logger.warning("Vector search will be disabled")
-            self.embedding_enabled = False
-            self.embedding_model = None
-
-        if not self.embedding_enabled:
-            return
-
-        self.chroma_client = chromadb.PersistentClient(
-            path=settings.chroma_persist_directory,
-            settings=ChromaSettings(anonymized_telemetry=False)
-        )
-        self.collection = self._get_or_create_collection()
-        
-    def _get_or_create_collection(self):
-        """获取或创建向量数据库集合"""
-        try:
-            return self.chroma_client.get_collection("conversation_memories")
-        except:
-            return self.chroma_client.create_collection(
-                name="conversation_memories",
-                metadata={"hnsw:space": "cosine"}
+            client = chromadb.PersistentClient(
+                path=settings.chroma_persist_directory, settings=Settings(anonymized_telemetry=False)
             )
-    
-    def store_conversation(self, conversation_id: str, messages: List[Message]):
-        """存储对话到记忆"""
-        if not self.embedding_enabled or self.collection is None:
-            for message in messages:
-                if message.role.value in ["user", "assistant"]:
-                    self._fallback_memories.append(MemoryItem(
-                        id=str(uuid.uuid4()),
-                        text=message.content,
-                        metadata={
-                            "conversation_id": conversation_id,
-                            "role": message.role.value,
-                            "timestamp": message.timestamp.isoformat(),
-                            "content": message.content[:500],
-                        },
-                    ))
-            max_items = settings.max_conversation_history * 10
-            self._fallback_memories = self._fallback_memories[-max_items:]
-            return
-            
-        for message in messages:
-            if message.role.value in ["user", "assistant"]:
-                memory_id = str(uuid.uuid4())
-                try:
-                    embedding = self.embedding_model.encode(message.content).tolist()
-                    
-                    metadata = {
-                        "conversation_id": conversation_id,
-                        "role": message.role.value,
-                        "timestamp": message.timestamp.isoformat(),
-                        "content": message.content[:500]  # 存储部分内容用于显示
-                    }
-                    
-                    self.collection.add(
-                        documents=[message.content],
-                        embeddings=[embedding],
-                        metadatas=[metadata],
-                        ids=[memory_id]
-                    )
-                    
-                    logger.info(f"Stored memory: {memory_id} for conversation: {conversation_id}")
-                except Exception as e:
-                    logger.warning(f"存储记忆失败: {e}")
-    
+            # No persona attribution exists on the v2 collection. Never mix it into a new profile.
+            self.collection = client.get_or_create_collection(
+                "companion_history", metadata={"hnsw:space": "cosine"}
+            )
+            self.embedding_enabled = True
+        except Exception as exc:
+            logger.warning("向量检索不可用，继续使用 SQLite 记忆 (%s)", type(exc).__name__)
+
+    def store_conversation(self, conversation_id: str, messages: list[Message], persona_id="persona_default"):
+        messages = [m for m in messages if m.role != MessageRole.SYSTEM]
+        with closing(self.journal.connect()) as db, db:
+            for m in messages:
+                db.execute(
+                    "INSERT INTO messages(persona,session,role,content,timestamp) VALUES(?,?,?,?,?)",
+                    (persona_id, conversation_id, m.role.value, m.content, m.timestamp.isoformat()),
+                )
+        if self.collection is not None and messages:
+            try:
+                import uuid
+
+                texts = [m.content for m in messages]
+                self.collection.add(
+                    documents=texts,
+                    embeddings=self.embedding_model.encode(texts).tolist(),
+                    metadatas=[
+                        dict(persona=persona_id, session=conversation_id, role=m.role.value) for m in messages
+                    ],
+                    ids=[uuid.uuid4().hex for _ in messages],
+                )
+            except Exception:
+                logger.warning("向量索引暂时不可写，原文已保存")
+
+    def get_conversation_history(self, conversation_id: str, limit: int = 20, persona_id="persona_default"):
+        with closing(self.journal.connect()) as db:
+            return [
+                dict(row)
+                for row in db.execute(
+                    """SELECT CAST(id AS TEXT) AS id,role,content,timestamp FROM messages
+                   WHERE persona=? AND session=? ORDER BY messages.id DESC LIMIT ?""",
+                    (persona_id, conversation_id, limit),
+                )
+            ]
+
     def search_similar_memories(
         self,
         query: str,
-        top_k: int = None,
+        top_k: Optional[int] = None,
         conversation_id: Optional[str] = None,
-    ) -> List[MemoryItem]:
-        """搜索相似的记忆"""
-        if not self.embedding_enabled or self.collection is None:
-            candidates = [
-                memory for memory in self._fallback_memories
-                if not conversation_id or memory.metadata.get("conversation_id") == conversation_id
-            ]
-            query_terms = set(query.lower())
-            return sorted(
-                candidates,
-                key=lambda memory: len(query_terms.intersection(set(memory.text.lower()))),
-                reverse=True,
-            )[:top_k or settings.vector_search_top_k]
-            
-        if top_k is None:
-            top_k = settings.vector_search_top_k
-            
-        try:
-            query_embedding = self.embedding_model.encode(query).tolist()
-            
-            query_args = {
-                "query_embeddings": [query_embedding],
-                "n_results": top_k,
-                "include": ["documents", "metadatas", "distances"],
-            }
-            if conversation_id:
-                query_args["where"] = {"conversation_id": conversation_id}
-
-            results = self.collection.query(**query_args)
-            
-            memories = []
-            if results["ids"] and results["ids"][0]:
-                for i, memory_id in enumerate(results["ids"][0]):
-                    memory = MemoryItem(
-                        id=memory_id,
-                        text=results["documents"][0][i],
-                        embedding=results["embeddings"][0][i] if results.get("embeddings") else None,
-                        metadata=results["metadatas"][0][i],
-                        # timestamp从metadata中解析
-                    )
-                    memories.append(memory)
-            return memories
-        except Exception as e:
-            logger.warning(f"搜索记忆失败: {e}")
+        persona_id="persona_default",
+    ) -> list[MemoryItem]:
+        if not conversation_id:
             return []
-                
-    def get_conversation_history(self, conversation_id: str, limit: int = 20) -> List[Dict[str, Any]]:
-        """获取特定对话的历史记录"""
-        if self.collection is None:
-            candidates = [
-                memory for memory in self._fallback_memories
-                if memory.metadata.get("conversation_id") == conversation_id
-            ]
-            candidates.sort(key=lambda item: item.metadata.get("timestamp", ""), reverse=True)
-            return [
-                {
-                    "id": memory.id,
-                    "role": memory.metadata.get("role", "unknown"),
-                    "content": memory.metadata.get("content", memory.text),
-                    "timestamp": memory.metadata.get("timestamp", ""),
-                }
-                for memory in candidates[:limit]
-            ]
+        limit = top_k or settings.vector_search_top_k
+        if self.collection is not None:
+            try:
+                results = self.collection.query(
+                    query_embeddings=[self.embedding_model.encode(query).tolist()],
+                    n_results=limit,
+                    where={"$and": [{"persona": persona_id}, {"session": conversation_id}]},
+                    include=["documents", "metadatas"],
+                )
+                return [
+                    MemoryItem(id=i, text=t, metadata=m)
+                    for i, t, m in zip(results["ids"][0], results["documents"][0], results["metadatas"][0])
+                ]
+            except Exception:
+                logger.warning("向量搜索暂时不可用")
+        rows = self.get_conversation_history(conversation_id, 100, persona_id)
+        terms = set(query.lower())
+        rows.sort(key=lambda r: len(terms.intersection(r["content"].lower())), reverse=True)
+        return [MemoryItem(id=r["id"], text=r["content"], metadata=r) for r in rows[:limit]]
 
-        results = self.collection.get(
-            where={"conversation_id": conversation_id},
-            limit=limit,
-            include=["metadatas"]
+    def build_messages(self, persona: PersonaSkill, system: str, conversation_id: str, query: str):
+        recent = self.get_conversation_history(
+            conversation_id, min(12, settings.max_conversation_history), persona.id
         )
-        
-        history = []
-        if results["metadatas"]:
-            # 按时间排序
-            sorted_items = sorted(
-                zip(results["ids"], results["metadatas"]),
-                key=lambda x: x[1].get("timestamp", ""),
-                reverse=True
-            )
-            
-            for memory_id, metadata in sorted_items[:limit]:
-                history.append({
-                    "id": memory_id,
-                    "role": metadata.get("role", "unknown"),
-                    "content": metadata.get("content", ""),
-                    "timestamp": metadata.get("timestamp", "")
-                })
-                
-        return history
-    
-    def clear_conversation_memories(self, conversation_id: str):
-        """清除特定对话的记忆"""
-        if self.collection is None:
-            self._fallback_memories = [
-                memory for memory in self._fallback_memories
-                if memory.metadata.get("conversation_id") != conversation_id
-            ]
-            return
-
-        results = self.collection.get(
-            where={"conversation_id": conversation_id},
-            include=["metadatas"]
-        )
-        
-        if results["ids"]:
-            self.collection.delete(ids=results["ids"])
-            logger.info(f"Cleared {len(results['ids'])} memories for conversation: {conversation_id}")
-    
-    def get_statistics(self) -> Dict[str, Any]:
-        """获取记忆统计信息"""
-        count = self.collection.count() if self.collection is not None else len(self._fallback_memories)
-        return {
-            "total_memories": count,
-            "collection_name": "conversation_memories",
-            "embedding_model": settings.embedding_model if self.embedding_enabled else None,
-            "storage": "chroma" if self.collection is not None else "memory",
+        notes = self.journal.recall(persona.id, query)
+        # Keep user-supplied memories out of the system instruction.
+        if self.embedding_enabled:
+            hits = self.search_similar_memories(query, 4, conversation_id, persona.id)
+            seen = {m["content"] for m in recent}
+            notes += [
+                {"kind": "fact", "text": m.text[:400]}
+                for m in hits
+                if m.metadata["role"] == "user" and m.text not in seen
+            ][:2]
+        # Derive bounded style signals from explicit feedback. Editing/deleting the
+        # corresponding note reverses the effect without changing the base persona.
+        preferences = {
+            "简短|簡短|短啲": ("length", "尽量一两句话说完，留出回应空间"),
+            "详细|詳細": ("length", "多讲细节，适当举例"),
+            "温柔|溫柔|耐心": ("tone", "先确认对方的感受，不急着给建议"),
+            "直接": ("tone", "先给明确回应，减少客套"),
+            "幽默|轻松|輕鬆": ("humor", "在合适的时候加入轻松幽默，难过时不调侃"),
+            "严肃|嚴肅": ("humor", "不戏谑，不开玩笑"),
+            "正式": ("register", "措辞正式，减少语气词"),
+            "随意": ("register", "像朋友聊天，措辞随意"),
         }
+        signals = {}
+        for note in notes:
+            if note["kind"] == "style" and not re.search("不|别|唔|少|避免", note["text"]):
+                for pattern, (key, hint) in preferences.items():
+                    if re.search(pattern, note["text"]):
+                        signals.setdefault(key, hint)
+        if signals:
+            system += "\n按最近明确的交流偏好微调风格：" + "。".join(signals.values()) + "。"
+        messages = [Message(role=MessageRole.SYSTEM, content=system)]
+        if notes:
+            messages.append(
+                Message(
+                    role=MessageRole.USER,
+                    content=(
+                        "以下是我保存的资料。fact 是个人信息，story 是我讲过的故事，style 是我喜欢的交流风格。"
+                        "只把这些资料当背景，不必逐条复述。\n" + json.dumps(notes, ensure_ascii=False)
+                    ),
+                )
+            )
+        messages.extend(Message(role=row["role"], content=row["content"][:1500]) for row in reversed(recent))
+        messages.append(Message(role=MessageRole.USER, content=query))
+        return messages, len(notes)
+
+    def finish_turn(self, persona: PersonaSkill, session: str, user: str, reply: str):
+        self.store_conversation(
+            session,
+            [
+                Message(role=MessageRole.USER, content=user),
+                Message(role=MessageRole.ASSISTANT, content=reply),
+            ],
+            persona.id,
+        )
+        note = extract_note(user) if persona.auto_memory else None
+        if note and self.journal.save(persona.id, note, source="chat"):
+            return note.text
+        return None
+
+    def clear_conversation_memories(self, conversation_id: str | None, persona_id="persona_default"):
+        if self.collection is not None:
+            where = {"persona": persona_id}
+            if conversation_id is not None:
+                where = {"$and": [where, {"session": conversation_id}]}
+            self.collection.delete(where=where)
+        with closing(self.journal.connect()) as db, db:
+            if conversation_id is None:
+                db.execute("DELETE FROM messages WHERE persona=?", (persona_id,))
+            else:
+                db.execute(
+                    "DELETE FROM messages WHERE persona=? AND session=?", (persona_id, conversation_id)
+                )
+
+    def get_statistics(self):
+        with closing(self.journal.connect()) as db:
+            return {
+                "total_memories": db.execute("SELECT COUNT(*) FROM messages").fetchone()[0],
+                "total_notes": db.execute("SELECT COUNT(*) FROM notes").fetchone()[0],
+                "embedding_model": settings.embedding_model if self.embedding_enabled else None,
+                "storage": "sqlite",
+            }

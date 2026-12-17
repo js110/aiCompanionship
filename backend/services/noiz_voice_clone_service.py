@@ -3,17 +3,17 @@ Noiz.ai语音克隆服务
 直接使用Noiz.ai的语音克隆API，无需本地训练
 """
 
-import os
-import httpx
-import json
-import base64
-import logging
-from typing import Optional, List, Dict, Any
-from pathlib import Path
-import aiofiles
-import asyncio
-from pydub import AudioSegment
 import io
+import json
+import logging
+import re
+import os
+from pathlib import Path
+from typing import Any, Dict, List, Optional
+
+import aiofiles
+import httpx
+from pydub import AudioSegment
 
 logger = logging.getLogger(__name__)
 
@@ -112,14 +112,14 @@ class NoizVoiceCloneService:
                 
                 if response.status_code == 200:
                     result = response.json()
-                    logger.info(f"Noiz.ai语音克隆响应: {result}")
+
                     
                     # 检查响应格式
                     if result.get("code") == 0 and "data" in result:
                         data = result["data"]
                         voice_id = data.get("voice_id")
                         
-                        if voice_id:
+                        if isinstance(voice_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", voice_id):
                             # 保存克隆信息
                             clone_info = {
                                 "voice_id": voice_id,
@@ -146,7 +146,7 @@ class NoizVoiceCloneService:
                             logger.info(f"语音克隆创建成功: {voice_id}")
                             return clone_info
                         else:
-                            logger.error(f"Noiz.ai响应中没有voice_id: {result}")
+                            logger.error("Noiz.ai 响应中没有有效的 voice_id")
                     else:
                         logger.error(f"Noiz.ai返回错误: {result}")
                 
@@ -160,51 +160,11 @@ class NoizVoiceCloneService:
                 if os.path.exists(tmp_file_path):
                     os.unlink(tmp_file_path)
             
-            # 如果所有端点都失败，使用模拟实现
-            logger.warning("所有Noiz.ai语音克隆端点尝试失败，使用模拟实现")
-            return await self._simulate_create_voice_clone(audio_data, voice_name, description)
-                
-        except Exception as e:
-            logger.error(f"Noiz.ai语音克隆API调用失败: {type(e).__name__}: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-            # 使用模拟实现
-            return await self._simulate_create_voice_clone(audio_data, voice_name, description)
-    
-    async def _simulate_create_voice_clone(self, 
-                                          audio_data: bytes,
-                                          voice_name: str,
-                                          description: str = "") -> Dict[str, Any]:
-        """模拟创建语音克隆（用于测试）"""
-        logger.info(f"模拟创建语音克隆: {voice_name}")
-        
-        # 生成模拟voice_id
-        import hashlib
-        import time
-        voice_id = f"noiz_simulated_{hashlib.md5(audio_data[:1000]).hexdigest()[:8]}_{int(time.time())}"
-        
-        # 保存音频样本
-        sample_path = self.clones_dir / f"{voice_id}_sample.wav"
-        async with aiofiles.open(sample_path, 'wb') as f:
-            await f.write(audio_data)
-        
-        clone_info = {
-            "voice_id": voice_id,
-            "name": voice_name,
-            "description": description,
-            "created_at": time.strftime("%Y-%m-%d %H:%M:%S"),
-            "status": "active",
-            "provider": "Noiz.ai (模拟)",
-            "simulated": True
-        }
-        
-        # 更新缓存
-        self._clones_cache[voice_id] = clone_info
-        self._save_clones_cache()
-        
-        logger.info(f"模拟语音克隆创建成功: {voice_id}")
-        return clone_info
-    
+            return None
+        except Exception:
+            logger.warning("Noiz 创建音色失败")
+            return None
+
     async def synthesize_with_cloned_voice(self,
                                           text: str,
                                           voice_id: str,
@@ -226,11 +186,11 @@ class NoizVoiceCloneService:
             return None
         
         # 检查voice_id是否存在
-        if voice_id not in self._clones_cache:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", voice_id) or voice_id not in self._clones_cache:
             logger.error(f"克隆声音不存在: {voice_id}")
             return None
         
-        logger.info(f"使用克隆声音合成语音: voice_id={voice_id}, text={text[:50]}...")
+        logger.info(f"使用克隆声音合成语音: voice_id={voice_id}")
         
         try:
             # 根据API文档，使用multipart/form-data
@@ -250,7 +210,7 @@ class NoizVoiceCloneService:
             }
             
             logger.info(f"调用Noiz.ai TTS API: {endpoint}")
-            logger.info(f"请求参数: text={text[:50]}..., voice_id={voice_id}, speed={speed}")
+            logger.info(f"请求参数: voice_id={voice_id}, speed={speed}")
             
             response = await self.client.post(
                 endpoint,
@@ -281,55 +241,11 @@ class NoizVoiceCloneService:
                 logger.warning(f"Noiz.ai TTS返回状态码: {response.status_code}")
                 logger.warning(f"响应内容: {response.text[:200]}")
             
-            # 如果API调用失败，使用模拟实现
-            logger.warning("Noiz.ai TTS API调用失败，使用模拟实现")
-            return await self._simulate_synthesize_with_cloned_voice(text, voice_id, speed, pitch)
-                
-        except Exception as e:
-            logger.error(f"Noiz.ai合成API调用失败: {type(e).__name__}: {e}")
-            import traceback
-            logger.error(traceback.format_exc())
-            # 使用模拟实现
-            return await self._simulate_synthesize_with_cloned_voice(text, voice_id, speed, pitch)
-    
-    async def _simulate_synthesize_with_cloned_voice(self,
-                                                    text: str,
-                                                    voice_id: str,
-                                                    speed: float = 1.0,
-                                                    pitch: float = 1.0) -> bytes:
-        """模拟使用克隆声音合成语音（用于测试）"""
-        logger.info(f"模拟使用克隆声音合成语音: voice_id={voice_id}")
-        
-        # 使用gTTS作为模拟实现
-        try:
-            from gtts import gTTS
-            import tempfile
-            
-            # 根据语速调整文本
-            adjusted_text = text
-            if speed > 1.5:
-                adjusted_text = text[:min(len(text), 200)]
-            elif speed < 0.7:
-                adjusted_text = text[:min(len(text), 100)]
-            
-            tts = gTTS(text=adjusted_text, lang='zh-cn')
-            with tempfile.NamedTemporaryFile(delete=False, suffix='.mp3') as f:
-                tts.save(f.name)
-                with open(f.name, 'rb') as audio_file:
-                    audio_data = audio_file.read()
-            os.unlink(f.name)
-            
-            logger.info(f"模拟合成成功，音频大小: {len(audio_data)} bytes")
-            return audio_data
-            
-        except Exception as e:
-            logger.error(f"模拟合成失败: {e}")
-            # 返回静音音频
-            silent_audio = AudioSegment.silent(duration=1000)
-            buffer = io.BytesIO()
-            silent_audio.export(buffer, format="mp3")
-            return buffer.getvalue()
-    
+            return None
+        except Exception:
+            logger.warning("Noiz 音色合成失败")
+            return None
+
     async def list_cloned_voices(self) -> List[Dict[str, Any]]:
         """列出所有克隆声音"""
         logger.info("列出克隆声音")
@@ -346,7 +262,7 @@ class NoizVoiceCloneService:
             
             if response.status_code == 200:
                 result = response.json()
-                logger.info(f"Noiz.ai列出声音响应: {result}")
+
                 
                 # 检查响应格式
                 if result.get("code") == 0 and "data" in result:
@@ -356,7 +272,7 @@ class NoizVoiceCloneService:
                     # 更新缓存
                     for voice in voices:
                         voice_id = voice.get("voice_id")
-                        if voice_id:
+                        if isinstance(voice_id, str) and re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", voice_id):
                             self._clones_cache[voice_id] = {
                                 "voice_id": voice_id,
                                 "name": voice.get("display_name", ""),
@@ -392,7 +308,7 @@ class NoizVoiceCloneService:
         """删除克隆声音"""
         logger.info(f"删除克隆声音: {voice_id}")
         
-        if voice_id not in self._clones_cache:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]{1,128}", voice_id) or voice_id not in self._clones_cache:
             logger.error(f"克隆声音不存在: {voice_id}")
             return False
         
@@ -422,20 +338,11 @@ class NoizVoiceCloneService:
                 return True
             else:
                 logger.warning(f"Noiz.ai删除声音API返回状态码: {response.status_code}")
-                # 仍然从缓存中删除（模拟删除）
-                if voice_id in self._clones_cache:
-                    del self._clones_cache[voice_id]
-                    self._save_clones_cache()
-                return True
-                
-        except Exception as e:
-            logger.error(f"Noiz.ai删除声音API调用失败: {e}")
-            # 从缓存中删除（模拟删除）
-            if voice_id in self._clones_cache:
-                del self._clones_cache[voice_id]
-                self._save_clones_cache()
-            return True
-    
+                return False
+        except Exception:
+            logger.warning("Noiz 删除失败，保留本地记录")
+            return False
+
     async def get_voice_clone_info(self, voice_id: str) -> Optional[Dict[str, Any]]:
         """获取克隆声音详细信息"""
         if voice_id in self._clones_cache:

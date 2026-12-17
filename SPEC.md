@@ -1,3 +1,5 @@
+> 这是历史开发规划，当前功能、安装与数据处理方式见 [README](README.md)。
+
 # AI Companion v3.0 开发计划
 
 ## Problem Statement

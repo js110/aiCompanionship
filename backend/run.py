@@ -12,8 +12,8 @@ def check_dependencies():
     print("检查依赖...")
     
     # 检查Python版本
-    if sys.version_info < (3, 8):
-        print("错误: 需要Python 3.8或更高版本")
+    if sys.version_info < (3, 11):
+        print("错误: 需要Python 3.11或更高版本")
         return False
     
     # 检查是否安装了uvicorn
@@ -99,7 +99,7 @@ def start_server():
         
         uvicorn.run(
             "main:app",
-            host="0.0.0.0",
+            host=os.getenv("BIND_HOST", "127.0.0.1"),
             port=settings.port,
             reload=settings.debug,
             log_level="info"

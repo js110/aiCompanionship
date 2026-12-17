@@ -1,10 +1,18 @@
-import os
+import asyncio
+import io
 import json
+import logging
+import os
+import threading
 import time
 import uuid
-import logging
+import wave
+from functools import lru_cache
 from pathlib import Path
 from typing import Optional
+
+from config import settings
+from services.dialects import DIALECTS, Dialect
 
 logger = logging.getLogger(__name__)
 
@@ -12,44 +20,28 @@ try:
     from voxcpm import VoxCPM  # type: ignore
 
     VOXCPM_AVAILABLE = True
-except ImportError:
+except (ImportError, OSError, RuntimeError):
     VoxCPM = None
     VOXCPM_AVAILABLE = False
-    logger.info("voxcpm 未安装，本地音色克隆不可用（将回退到云端克隆/TTS链路）")
+    logger.info("voxcpm 未安装，本地音色克隆不可用")
 
 VOXCPM_DIR = Path("./voice_clones/voxcpm")
-MODEL_ID = os.getenv("VOXCPM_MODEL_ID", "openbmb/VoxCPM-0.5B")
+MODEL_ID = settings.voxcpm_model_id
 
 
 class VoxCPMService:
-    """VoxCPM 本地音色克隆服务（zero-shot，设计为在 GPU 机器上开箱即用）。
-
-    部署（有显卡/Apple Silicon 的机器）：
-        pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121  # 按CUDA版本选择
-        pip install voxcpm
-        首次合成时自动从 HuggingFace 下载模型（约1GB），无需手动管理权重。
-
-    环境变量：
-        VOXCPM_MODEL_ID            默认 openbmb/VoxCPM-0.5B
-        VOXCPM_INFERENCE_TIMESTEPS 推理步数，默认10（越小越快，质量略降）
-        VOXCPM_CFG_VALUE           引导强度，默认2.0
-        VOXCPM_MAX_TEXT_CHARS      单次合成文本上限，默认400
-
-    克隆原理：zero-shot voice cloning —— 合成时同时传入参考音频与它的文字转写。
-    转写在创建克隆时自动用 MiMo ASR 提取（也可手动指定），
-    因此本机无需任何"训练"步骤，保存参考音频即完成克隆。
-    """
+    """Local reference storage. No sample is sent to ASR or another provider."""
 
     def __init__(self, base_dir: Path = VOXCPM_DIR):
         self.base_dir = base_dir
         self.base_dir.mkdir(parents=True, exist_ok=True)
         self.registry_path = self.base_dir / "clones.json"
         self._model: Optional[object] = None
-        self._model_load_error: Optional[str] = None
+        self._inference_lock = threading.Lock()
 
         self.inference_timesteps = int(os.getenv("VOXCPM_INFERENCE_TIMESTEPS", "10"))
         self.cfg_value = float(os.getenv("VOXCPM_CFG_VALUE", "2.0"))
-        self.max_text_chars = int(os.getenv("VOXCPM_MAX_TEXT_CHARS", "400"))
+        self.max_text_chars = max(1, int(os.getenv("VOXCPM_MAX_TEXT_CHARS", "400")))
 
     @property
     def available(self) -> bool:
@@ -81,24 +73,22 @@ class VoxCPMService:
             return self._model
         if not VOXCPM_AVAILABLE:
             raise RuntimeError(
-                "voxcpm 未安装。请在有显卡的机器上执行: "
-                "pip install torch torchaudio && pip install voxcpm"
+                "voxcpm 未安装。请在有显卡的机器上执行: pip install torch torchaudio && pip install voxcpm"
             )
-        if self._model_load_error:
-            raise RuntimeError(f"VoxCPM模型此前加载失败: {self._model_load_error}")
 
         t0 = time.time()
         logger.info(f"加载VoxCPM模型 {MODEL_ID} ...")
         try:
             # 官方接口：from_pretrained 内部处理权重下载与设备放置
-            self._model = VoxCPM.from_pretrained(MODEL_ID)
+            self._model = VoxCPM.from_pretrained(MODEL_ID, load_denoiser=False)
         except Exception as e:
-            self._model_load_error = str(e)
-            raise RuntimeError(f"VoxCPM模型加载失败（首次运行会从HuggingFace下载约1GB）: {e}") from e
+            raise RuntimeError(f"VoxCPM模型加载失败: {e}") from e
 
         dev = self.gpu_info()
         device_hint = (
-            f"cuda({dev['cuda_name']})" if dev["cuda_available"] else ("mps" if dev["mps_available"] else "cpu")
+            f"cuda({dev['cuda_name']})"
+            if dev["cuda_available"]
+            else ("mps" if dev["mps_available"] else "cpu")
         )
         logger.info(f"VoxCPM模型加载完成（{time.time() - t0:.1f}s，设备提示: {device_hint}）")
         return self._model
@@ -110,11 +100,13 @@ class VoxCPMService:
             try:
                 return json.loads(self.registry_path.read_text(encoding="utf-8"))
             except Exception as e:
-                logger.error(f"读取克隆注册表失败: {e}")
+                raise RuntimeError("无法读取音色库，请先恢复备份") from e
         return {"clones": {}}
 
     def _save_registry(self, data: dict):
-        self.registry_path.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp = self.registry_path.with_suffix(".tmp")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2), encoding="utf-8")
+        tmp.replace(self.registry_path)
 
     # ---------- 克隆管理 ----------
 
@@ -125,64 +117,32 @@ class VoxCPMService:
         description: str = "",
         transcript: Optional[str] = None,
     ) -> dict:
-        """保存参考音频并创建可用克隆。
+        """Decode a bounded mono sample without making cloud requests."""
+        from services.voice_service import decode_audio
 
-        transcript：参考音频的文字内容。不传则自动用 MiMo ASR 提取；
-        均不可得时留空并在日志警告（克隆相似度会下降）。
-        """
+        wav_data = await decode_audio(audio_data, limit=30, min_seconds=3)
         clone_id = uuid.uuid4().hex[:12]
         audio_path = self.base_dir / f"{clone_id}.wav"
-
-        from services.voice_service import VoiceService
-
-        wav_data = await VoiceService._convert_to_wav(audio_data)
-
-        duration_err = None
-        used_asr = False
-        if not transcript or not transcript.strip():
-            transcript_final = ""
-            try:
-                from services.mimo_voice_service import MimoVoiceService
-
-                mimo = MimoVoiceService()
-                if mimo.available:
-                    got = await mimo.recognize(wav_data)
-                    if got and got.strip():
-                        transcript_final = got.strip()
-                        used_asr = True
-            except Exception as e:
-                duration_err = str(e)
-                logger.warning(f"自动提取转写失败: {e}")
-            if not transcript_final:
-                logger.warning(
-                    "参考音频缺少文字转写（transcript 为空）。"
-                    "VoxCPM zero-shot 克隆依赖转写文本，缺失会显著降低音色相似度。"
-                    "可通过 PUT 补充或在安静环境重新录制。"
-                )
-            transcript = transcript_final
-        else:
-            transcript = transcript.strip()
-
-        audio_path.write_bytes(wav_data)
-
+        transcript = (transcript or "").strip()
         entry = {
             "clone_id": clone_id,
             "name": voice_name,
             "description": description,
             "audio_file": str(audio_path),
             "transcript": transcript,
-            "transcript_source": "manual" if used_asr is False and transcript else ("asr" if used_asr else "none"),
+            "transcript_source": "manual" if transcript else "none",
             "created_at": time.strftime("%Y-%m-%dT%H:%M:%S%z"),
-            "status": "ready",
+            "status": "registered",
+            "authorized": True,
         }
-        if duration_err:
-            entry["asr_error"] = duration_err
-
         registry = self._load_registry()
         registry["clones"][clone_id] = entry
-        self._save_registry(registry)
-
-        logger.info(f"创建VoxCPM克隆音色: {voice_name} ({clone_id}) 转写来源={entry['transcript_source']}")
+        audio_path.write_bytes(wav_data)
+        try:
+            self._save_registry(registry)
+        except Exception:
+            audio_path.unlink(missing_ok=True)
+            raise
         return entry
 
     def update_transcript(self, clone_id: str, transcript: str) -> Optional[dict]:
@@ -213,74 +173,62 @@ class VoxCPMService:
         entry = registry["clones"].pop(clone_id, None)
         if entry is None:
             return False
-        path = Path(entry.get("audio_file", ""))
-        if path.exists():
-            try:
-                path.unlink()
-            except Exception as e:
-                logger.warning(f"删除参考音频失败: {e}")
+        Path(entry["audio_file"]).unlink(missing_ok=True)
         self._save_registry(registry)
         return True
 
-    # ---------- 合成 ----------
+    async def synthesize_with_clone(
+        self,
+        text: str,
+        clone_id: str | None,
+        speed: float = 1.0,
+        dialect: Dialect = "mandarin",
+    ) -> bytes:
+        # Keep inference off the ASGI loop. A lock in the worker also survives caller cancellation.
+        return await asyncio.to_thread(self._generate, text, clone_id, speed, dialect)
 
-    async def synthesize_with_clone(self, text: str, clone_id: str, speed: float = 1.0) -> bytes:
-        """用克隆音色合成语音，返回 WAV 字节流。"""
-        clone = self.get_clone(clone_id)
-        if clone is None:
-            raise ValueError(f"VoxCPM克隆不存在: {clone_id}")
+    def _generate(self, text, clone_id, speed, dialect) -> bytes:
+        import numpy as np
 
-        ref_path = Path(clone["audio_file"])
-        if not ref_path.exists():
-            raise FileNotFoundError(f"参考音频丢失: {ref_path}")
-
-        text = text.strip()[: self.max_text_chars]
-        prompt_text = (clone.get("transcript") or "").strip()
-
-        model = self._load_model()  # 未安装/加载失败 → 抛 RuntimeError，调用方降级
-        import io
-        import torchaudio  # type: ignore
-
-        logger.info(
-            f"VoxCPM合成({clone['name']}): {text[:30]}... "
-            f"[timesteps={self.inference_timesteps} cfg={self.cfg_value} 有转写={bool(prompt_text)}]"
-        )
-
-        out_path = self.base_dir / f"out_{uuid.uuid4().hex[:8]}.wav"
-        try:
-            result = model.generate(
-                text=text,
-                prompt_wav_path=str(ref_path),
-                prompt_text=prompt_text,
-                output_path=str(out_path),
-                cfg_value=self.cfg_value,
-                inference_timesteps=self.inference_timesteps,
-            )
-            if out_path.exists():
-                wav, sr = torchaudio.load(str(out_path))
-            elif result is not None:
-                # 兼容返回张量列表的版本
-                import torch  # type: ignore
-
-                tensor = result[-1] if isinstance(result, (list, tuple)) else result
-                if isinstance(tensor, list):
-                    tensor = tensor[-1]
-                if hasattr(tensor, "cpu"):
-                    tensor = tensor.cpu()
-                wav = tensor if tensor.dim() == 2 else tensor.unsqueeze(0)
-                sr = getattr(model, "sample_rate", 16000)
-                buf = io.BytesIO()
-                torchaudio.save(buf, wav.float(), int(sr), format="wav")
-                return buf.getvalue()
+        with self._inference_lock:
+            clone = self.get_clone(clone_id) if clone_id else None
+            if clone_id and (not clone or not clone.get("authorized")):
+                raise ValueError("请重新确认授权并导入音色")
+            if clone and not Path(clone["audio_file"]).is_file():
+                raise FileNotFoundError("参考音频已删除")
+            model = self._load_model()
+            v2 = type(model.tts_model).__name__ == "VoxCPM2Model"
+            params = dict(cfg_value=self.cfg_value, inference_timesteps=self.inference_timesteps)
+            transcript = (clone or {}).get("transcript", "")
+            if v2 and clone:
+                params["reference_wav_path"] = clone["audio_file"]
+            # Continuation and instruction control are mutually exclusive in the upstream CLI.
+            if transcript and dialect == "mandarin" and speed == 1:
+                params.update(prompt_wav_path=clone["audio_file"], prompt_text=transcript)
+                prefix = ""
+            elif v2:
+                rate = "慢一点" if speed < 1 else "快一点" if speed > 1 else "自然语速"
+                prefix = f"(用{DIALECTS[dialect][0]}，{rate}，温和亲切)"
             else:
-                raise RuntimeError("VoxCPM未返回音频数据")
+                raise ValueError("旧模型仅支持带转写的普通话续读，请改用 VoxCPM2")
 
+            text = text.strip()
+            if not text or len(text) > 4000:
+                raise ValueError("请提供 1–4000 字文本")
             buf = io.BytesIO()
-            torchaudio.save(buf, wav, int(sr), format="wav")
+            with wave.open(buf, "wb") as out:
+                out.setnchannels(1)
+                out.setsampwidth(2)
+                out.setframerate(int(model.tts_model.sample_rate))
+                for start in range(0, len(text), self.max_text_chars):
+                    part = text[start : start + self.max_text_chars]
+                    samples = np.asarray(model.generate(text=prefix + part, **params)).reshape(-1)
+                    if not samples.size or not np.isfinite(samples).all() or not np.any(samples):
+                        raise RuntimeError("模型未生成有效音频")
+                    out.writeframes((np.clip(samples, -1, 1) * 32767).astype("<i2").tobytes())
             return buf.getvalue()
-        finally:
-            if out_path.exists():
-                try:
-                    out_path.unlink()
-                except Exception:
-                    pass
+
+
+@lru_cache(maxsize=1)
+def get_voxcpm_service() -> VoxCPMService:
+    return VoxCPMService()

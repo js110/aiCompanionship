@@ -1,10 +1,11 @@
 import React from 'react'
-import { PhoneCall, PhoneOff, Loader2, MessageCircle, Volume2 } from 'lucide-react'
+import { PhoneCall, PhoneOff, MessageCircle, Volume2 } from 'lucide-react'
 import useContinuousVoice from '../hooks/useContinuousVoice'
 import type { VoicePhase } from '../types'
 
 interface ContinuousVoiceChatProps {
   conversationId: string
+  personaId: string
   onExchangeComplete?: (userText: string, assistantText: string) => void
 }
 
@@ -18,6 +19,7 @@ const PHASE_META: Record<VoicePhase, { label: string; color: string; dot: string
 
 const ContinuousVoiceChat: React.FC<ContinuousVoiceChatProps> = ({
   conversationId,
+  personaId,
   onExchangeComplete,
 }) => {
   const {
@@ -29,9 +31,9 @@ const ContinuousVoiceChat: React.FC<ContinuousVoiceChatProps> = ({
     isRunning,
     start,
     stop,
-    sendPresetMessage,
   } = useContinuousVoice({
     conversationId,
+    personaId,
     onExchangeComplete,
   })
 
@@ -108,39 +110,8 @@ const ContinuousVoiceChat: React.FC<ContinuousVoiceChatProps> = ({
           </button>
         )}
 
-        {isRunning && phase === 'idle' && (
-          <div className="flex items-center text-xs text-gray-400">
-            <Loader2 className="w-3 h-3 animate-spin mr-1" />
-            正在准备麦克风...
-          </div>
-        )}
       </div>
-
-      {/* 使用说明 */}
-      <div className="mt-4 p-3 bg-blue-50 border border-blue-200 rounded-lg">
-        <h4 className="text-sm font-medium text-blue-800 mb-2">连续对话说明：</h4>
-        <ul className="text-xs text-blue-700 space-y-1">
-          <li>• 点击"开始连续对话"后无需任何按键，直接说话即可</li>
-          <li>• 停顿约1秒自动发送；AI回复完自动回到聆听状态</li>
-          <li>• AI说话时你可以随时插话打断（建议戴耳机避免回声干扰）</li>
-          <li>• 人格设置来自"回复风格"页面的当前激活人格</li>
-        </ul>
-      </div>
-
-      {/* 快捷测试语料 */}
-      {!isRunning && (
-        <div className="mt-3 flex flex-wrap gap-2">
-          {['你好呀，今天过得怎么样？', '给我讲个笑话吧', '我最近有点累，想聊聊'].map((t) => (
-            <button
-              key={t}
-              onClick={() => void sendPresetMessage(t)}
-              className="px-3 py-1.5 text-xs border border-gray-200 rounded-full hover:bg-gray-50 transition-colors text-gray-600"
-            >
-              🎯 {t}
-            </button>
-          ))}
-        </div>
-      )}
+      <p className="hint mt-4">开口后停顿约一秒会自动发送。建议佩戴耳机，讲话可打断播放。录音会发送给配置的语音识别服务，回复使用当前伴侣的音色。</p>
     </div>
   )
 }

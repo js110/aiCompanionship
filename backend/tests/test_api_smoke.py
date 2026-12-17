@@ -1,13 +1,17 @@
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 import httpx
 from fastapi.testclient import TestClient
 
 import main
+from config import settings
 from models.schemas import ConversationRequest, Message, MessageRole
 from services.llm_service import LLMService
 from services.memory_service import MemoryService
+from services.persona_service import PersonaService
 
 
 class FakeLLMService:
@@ -21,7 +25,17 @@ class FakeLLMService:
         return None
 
 
-class ApiSmokeTests(unittest.TestCase):
+class IsolatedMemoryTest(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.tmp = Path(tmp.name)
+        self.enterContext(patch.object(settings, "memory_db", str(self.tmp / "memory.sqlite3")))
+        self.enterContext(patch.object(settings, "vector_memory", False))
+        self.enterContext(patch.object(main, "PersonaService", lambda: PersonaService(self.tmp / "personas.json")))
+
+
+class ApiSmokeTests(IsolatedMemoryTest):
     def test_conversation_and_memory_round_trip(self):
         with patch.object(main, "LLMService", FakeLLMService), TestClient(main.app) as client:
             response = client.post(
@@ -42,7 +56,7 @@ class ApiSmokeTests(unittest.TestCase):
             self.assertEqual(response.json()["status"], "healthy")
 
 
-class MemoryFallbackTests(unittest.TestCase):
+class MemoryFallbackTests(IsolatedMemoryTest):
     def test_fallback_memory_is_scoped_by_conversation(self):
         service = MemoryService()
         service.embedding_enabled = False

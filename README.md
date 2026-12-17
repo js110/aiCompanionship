@@ -1,503 +1,110 @@
-# AI Companion - 智能陪伴助手 v2.0
+# 小伴 · AI Companion
 
-一个能够从对话中学习、支持实时语音交互的AI陪伴机器人，可以模拟特定人物的声音，提供情感陪伴。
+一个面向个人使用的 AI 陪伴应用。每位伴侣都有自己的说话方式、音色和记忆册，可以打字、看图或连续语音聊天。聊天窗口会标明 AI 身份。
 
-## 项目概述
+## 先试这条流程
 
-这是一个全栈AI应用，包含：
-- **后端**: FastAPI + Python，集成国产LLM API
-- **前端**: React + TypeScript，现代化聊天界面
-- **核心功能**: 对话记忆、实时语音对话、声音克隆
-- **部署**: Docker容器化，支持本地和云端部署
+1. 点 **创建伴侣**，填写称呼、性格与相处习惯。可选日常陪伴、偶像灵感或亲人纪念。后两种分别用于虚构互动和整理回忆，无法联系或还原本人。
+2. 打开 **声音与方言**。从同一列表选择普通话、四川话、粤语、吴语、东北话、河南话、陕西话、山东话、天津话或闽南话。先试听，再保存。文字表达、语音合成和语音识别的效果分别取决于对应模型。
+3. 聊一句“我喜欢喝热茶”，再说“以后回复简短一点”。在 **记忆册** 查看刚记下的内容，点 **新对话**，问“我喜欢喝什么？”。
+4. 可以手动补充往事、编辑偏好，或在自己的消息下点 **记下来**。切换伴侣不会带入上一位伴侣的记录。
+5. 开启 **语音回复** 可自动合成并播放。右上角 **语音通话** 使用浏览器录音，检测到停顿后转写，再按句合成和播放。可开口打断，建议使用耳机。
 
-## v2.0 新特性
+## 本机启动
 
-### 🚀 实时语音对话（LiveKit集成）
-- **全双工语音交互**: 像打电话一样与AI实时对话
-- **延迟低于1秒**: 基于WebRTC的实时音视频传输
-- **声音克隆**: 支持Noiz.ai音色克隆（15-45秒音频素材）
-- **自然对话**: AI能够实时响应，支持打断和连续对话
+使用 Python 3.11 或 3.12、Node.js 20 或 22，以及能在命令行运行的 FFmpeg。下面的命令适用于 Linux、WSL 和 macOS。服务默认只监听本机。
 
-### 🎯 架构升级
-- **LiveKit框架**: 专业级实时音视频解决方案
-- **模块化设计**: 更清晰的代码结构和依赖管理
-- **性能优化**: 更低的延迟和更好的用户体验
+在仓库根目录准备后端环境。已有配置请保留。
 
-## 功能特性
-
-### 🤖 智能对话
-- 集成智谱AI、百度文心一言等国产LLM
-- 上下文感知，保持对话连贯性
-- 个性化回复，模拟人类对话风格
-
-### 🧠 学习记忆
-- 向量数据库存储对话历史
-- 基于语义搜索相关记忆
-- 长期记忆用户偏好和重要信息
-
-### 🎤 语音交互
-- **实时语音对话**: 基于LiveKit的全双工语音交互
-- **语音输入**: 传统模式下的语音识别
-- **语音回复**: AI生成的语音回复
-
-### 🎭 声音克隆
-- 支持Noiz.ai音色克隆服务
-- 用15-45秒的语音素材克隆任何人的声音
-- 多种预设声音可选
-
-### 🔄 实时通信
-- WebSocket双向通信
-- Server-Sent Events流式响应
-- LiveKit实时音视频流
-
-## 快速开始
-
-### 环境要求
-- Python 3.8+
-- Node.js 18+
-- Redis（可选，用于缓存）
-- Docker（可选，用于容器化部署）
-- LiveKit Server（可选，用于实时语音对话）
-
-### 1. 克隆项目
-```bash
-git clone <repository-url>
-cd aiCompanionship
-```
-
-### 2. 配置API密钥
 ```bash
 cd backend
-cp .env.example .env
-# 编辑.env文件，配置你的API密钥
+python3 -m venv .venv
+source .venv/bin/activate
+python -m pip install -r requirements.txt
+test -f .env || cp .env.example .env
 ```
 
-需要配置的API密钥：
-- DeepSeek API Key（默认使用 `deepseek-v4-flash-vision-exp`）
-- Xiaomi MiMo API Key（语音识别与语音合成）
-- 智谱AI API Key
-- Noiz.ai API Key（声音克隆）
-- LiveKit API密钥（实时语音对话，可选）
+编辑 `backend/.env`。密钥只放在后端。模型供应商可能按调用量收费。
 
-### 3. 启动后端服务
+| 需要的功能 | 配置 |
+| --- | --- |
+| 文字聊天、性格提取、评估与调优 | 填入 `DEEPSEEK_API_KEY`，默认 `DEEPSEEK_MODEL=deepseek-flash` |
+| 兼容的本地聊天服务 | 将 `DEEPSEEK_API_BASE_URL` 指向服务的 API 根路径，配置该服务的模型名和非空密钥。程序追加 `/chat/completions` |
+| 看图聊天 | 对话模型还需支持图像输入 |
+| 语音输入、默认合成声 | 填入 `MIMO_API_KEY`，语音识别使用自动语言检测 |
+| 本地生成声、参考音色 | 安装下方 VoxCPM2 依赖。文字输入转本地语音无需 MiMo |
+| 无密钥 | 仍可建立、编辑伴侣和记忆，导入本机录音。聊天需配置模型 |
+
+在已激活的后端环境里启动单个服务进程。
+
 ```bash
-cd backend
-python run.py
+python -m uvicorn main:app --host 127.0.0.1 --port 8000
 ```
-后端将在 http://localhost:8000 启动
 
-### 4. 启动前端服务
+另开一个终端，从仓库根目录启动前端。
+
 ```bash
 cd frontend
-npm install
+npm ci
 npm run dev
 ```
-前端将在 http://localhost:3000 启动
 
-### 5. 启动LiveKit Server（可选）
-```bash
-# 安装LiveKit Server
-brew install livekit
+打开 [小伴](http://localhost:3000)、[后端状态](http://127.0.0.1:8000/health) 或 [接口文档](http://127.0.0.1:8000/docs)。使用麦克风需要 localhost 或 HTTPS 环境及浏览器授权。
 
-# 启动LiveKit Server
-livekit-server --dev
-```
+也可以在仓库根目录运行 `docker compose up --build`。默认容器提供基础服务，未打包本地语音模型或 GPU 运行环境。LiveKit 仍是实验性接入，日常通话使用浏览器录音和 SSE。
 
-### 6. 使用Docker（推荐）
-```bash
-# 使用Docker Compose启动所有服务
-docker-compose up -d
+## 本地音色
 
-# 查看日志
-docker-compose logs -f
-```
-
-## 项目结构
-
-```
-aiCompanionship/
-├── backend/                 # FastAPI后端
-│   ├── api/                # API路由
-│   ├── services/           # 业务逻辑服务
-│   │   ├── llm_service.py      # LLM服务
-│   │   ├── memory_service.py   # 记忆服务
-│   │   ├── voice_service.py    # 语音服务
-│   │   ├── livekit_agent.py    # LiveKit实时语音Agent
-│   │   └── streaming_service.py   # 流式服务
-│   ├── models/             # 数据模型
-│   ├── config.py           # 配置管理
-│   ├── main.py             # 主应用
-│   ├── run.py              # 启动脚本
-│   ├── requirements.txt    # Python依赖
-│   └── Dockerfile          # Docker配置
-├── frontend/               # React前端
-│   ├── src/
-│   │   ├── components/     # React组件
-│   │   │   ├── LiveKitVoiceChat.tsx  # LiveKit语音对话组件
-│   │   │   └── ...
-│   │   ├── hooks/          # React Hooks
-│   │   │   ├── useLiveKit.ts  # LiveKit Hook
-│   │   │   └── ...
-│   │   ├── lib/           # 工具函数
-│   │   ├── types.ts       # TypeScript类型
-│   │   └── App.tsx        # 主应用
-│   ├── package.json       # Node.js依赖
-│   └── Dockerfile         # Docker配置
-├── voice_samples/          # 声音样本
-├── docker-compose.yml      # Docker Compose配置
-└── README.md              # 项目文档
-```
-
-## API文档
-
-启动后端服务后，访问 http://localhost:8000/docs 查看完整的API文档。
-
-### 主要API端点
-
-#### 对话API
-- `POST /api/conversation` - 发送消息
-- `GET /api/memories/{conversation_id}` - 获取对话记忆
-- `DELETE /api/memories/{conversation_id}` - 清除对话记忆
-
-#### 语音API
-- `POST /api/tts` - 文本转语音
-- `POST /api/stt` - 语音转文本
-
-#### 流式API
-- `WS /ws/conversation` - WebSocket实时对话
-- `POST /stream/conversation/sse` - SSE流式对话
-- `POST /stream/voice` - 流式语音合成
-
-#### 语音克隆API
-- `POST /api/voice-clone` - 创建语音克隆
-- `GET /api/voice-clone` - 列出语音克隆
-- `GET /api/voice-clone/{voice_id}` - 获取语音克隆详情
-- `DELETE /api/voice-clone/{voice_id}` - 删除语音克隆
-
-#### 系统API
-- `GET /health` - 健康检查
-- `GET /api/statistics` - 系统统计
-
-## 配置说明
-
-### 后端配置（backend/.env）
-```env
-# LLM API配置
-DEEPSEEK_API_KEY=your_deepseek_api_key
-DEEPSEEK_API_BASE_URL=https://api.deepseek.com
-DEEPSEEK_MODEL=deepseek-v4-flash-vision-exp
-ZHIPU_API_KEY=your_zhipu_api_key
-
-# 语音API配置
-MIMO_API_KEY=your_mimo_api_key
-MIMO_API_BASE_URL=https://api.xiaomimimo.com/v1
-MIMO_ASR_MODEL=mimo-v2.5-asr
-MIMO_TTS_MODEL=mimo-v2.5-tts
-MIMO_TTS_VOICE=mimo_default
-
-# Noiz.ai语音克隆配置
-NOIZ_API_KEY=your_noiz_api_key
-NOIZ_API_BASE_URL=https://api.noiz.ai/v1
-
-# LiveKit配置（可选）
-LIVEKIT_URL=ws://localhost:7880
-LIVEKIT_API_KEY=your_livekit_api_key
-LIVEKIT_API_SECRET=your_livekit_api_secret
-
-# 应用配置
-DEBUG=true
-PORT=8000
-CORS_ORIGINS=http://localhost:3000
-```
-
-### 前端配置（frontend/.env）
-```env
-# LiveKit配置
-VITE_LIVEKIT_URL=ws://localhost:7880
-VITE_LIVEKIT_TOKEN=your_livekit_token
-```
-
-## LiveKit实时语音对话使用指南
-
-### 1. 安装LiveKit Server
-```bash
-# macOS
-brew install livekit
-
-# Linux
-curl -sSL https://get.livekit.io | bash
-
-# 或使用Docker
-docker run --rm -p 7880:7880 livekit/livekit-server --dev
-```
-
-### 2. 配置LiveKit
-在 `backend/.env` 中添加：
-```env
-LIVEKIT_URL=ws://localhost:7880
-LIVEKIT_API_KEY=your_api_key
-LIVEKIT_API_SECRET=your_api_secret
-```
-
-### 3. 生成LiveKit Token
-```python
-from livekit import api
-
-token = api.AccessToken(api_key, api_secret) \
-    .with_identity("user-identity") \
-    .with_name("User Name") \
-    .with_grants(api.VideoGrants(
-        room_join=True,
-        room="my-room"
-    )).to_jwt()
-```
-
-### 4. 前端集成
-```typescript
-import useLiveKit from './hooks/useLiveKit';
-
-const { connect, disconnect, toggleMicrophone } = useLiveKit(
-  'ws://localhost:7880',
-  'your-token'
-);
-```
-
-## 声音克隆使用指南
-
-### 1. 准备声音样本
-- 收集目标人物的清晰录音（建议5-10分钟）
-- 保存为WAV格式，采样率16kHz
-- 确保录音环境安静，无背景噪音
-
-### 2. 创建声音克隆
-```bash
-# 通过API创建克隆
-curl -X POST http://localhost:8000/api/voice-clone \
-  -H "Content-Type: application/json" \
-  -d '{
-    "audio_data": "base64编码的音频数据",
-    "voice_name": "我的声音",
-    "description": "温柔的女声"
-  }'
-```
-
-### 3. 使用克隆声音
-```bash
-# 使用克隆声音进行TTS
-curl -X POST http://localhost:8000/api/tts \
-  -H "Content-Type: application/json" \
-  -d '{
-    "text": "你好，我是你的AI陪伴助手",
-    "voice_id": "noiz_123456"
-  }'
-```
-
-## 部署指南
-
-### 生产环境部署
-
-#### 1. 使用Docker Compose
-```bash
-# 构建并启动
-docker-compose -f docker-compose.prod.yml up -d
-
-# 查看状态
-docker-compose ps
-
-# 查看日志
-docker-compose logs -f
-```
-
-#### 2. 手动部署
-```bash
-# 后端
-cd backend
-pip install -r requirements.txt
-python main.py --port 8000 --workers 4
-
-# 前端
-cd frontend
-npm run build
-# 将dist目录部署到Nginx/Apache
-```
-
-### 环境变量配置（生产环境）
-```env
-# 应用配置
-DEBUG=false
-PORT=8000
-CORS_ORIGINS=https://your-domain.com
-
-# 数据库配置
-REDIS_URL=redis://redis:6379/0
-CHROMA_PERSIST_DIRECTORY=./chroma_db
-
-# LLM API配置
-ZHIPU_API_KEY=your_zhipu_api_key
-BAIDU_API_KEY=your_baidu_api_key
-BAIDU_SECRET_KEY=your_baidu_secret_key
-
-# 语音API配置
-MIMO_API_KEY=your_mimo_api_key
-
-# Noiz.ai配置
-NOIZ_API_KEY=your_noiz_api_key
-
-# LiveKit配置
-LIVEKIT_URL=wss://your-livekit-server.com
-LIVEKIT_API_KEY=your_livekit_api_key
-LIVEKIT_API_SECRET=your_livekit_api_secret
-```
-
-## 故障排除
-
-### 常见问题
-
-1. **LiveKit连接失败**
-   ```bash
-   # 检查LiveKit Server是否运行
-   curl http://localhost:7880
-   
-   # 检查API密钥配置
-   # 确保LIVEKIT_API_KEY和LIVEKIT_API_SECRET正确
-   ```
-
-2. **语音克隆失败**
-   ```bash
-   # 检查Noiz.ai API密钥
-   # 确保音频格式正确（WAV, 16kHz）
-   # 检查音频质量（建议15-45秒）
-   ```
-
-3. **后端启动失败**
-   ```bash
-   # 检查Python版本
-   python --version
-   
-   # 检查依赖
-   pip install -r requirements.txt
-   
-   # 检查端口占用
-   lsof -i :8000
-   ```
-
-4. **前端无法连接后端**
-   ```bash
-   # 检查后端是否运行
-   curl http://localhost:8000/health
-   
-   # 检查CORS配置
-   # 确保CORS_ORIGINS包含前端地址
-   ```
-
-### 日志查看
-```bash
-# Docker日志
-docker-compose logs backend
-docker-compose logs frontend
-
-# 后端日志
-tail -f backend/logs/app.log
-
-# 前端日志
-# 浏览器开发者工具 Console
-```
-
-## 性能优化建议
-
-### 后端优化
-1. 启用Redis缓存频繁查询
-2. 使用连接池管理数据库连接
-3. 启用Gzip压缩响应
-4. 配置合理的超时设置
-
-### LiveKit优化
-1. 启用自适应流（Adaptive Stream）
-2. 启用动态广播（Dynacast）
-3. 优化音频编码参数
-4. 使用合适的音频采样率
-
-### 前端优化
-1. 启用代码分割（Code Splitting）
-2. 使用CDN加载静态资源
-3. 启用浏览器缓存
-4. 优化图片和音频资源
-
-## 安全建议
-
-1. **API密钥安全**
-   - 不要将API密钥提交到版本控制
-   - 使用环境变量管理敏感信息
-   - 定期轮换API密钥
-
-2. **输入验证**
-   - 对所有用户输入进行验证和清理
-   - 防止SQL注入和XSS攻击
-   - 限制文件上传类型和大小
-
-3. **访问控制**
-   - 启用CORS保护
-   - 实施速率限制
-   - 使用HTTPS加密通信
-
-4. **数据隐私**
-   - 加密存储敏感数据
-   - 定期备份重要数据
-   - 遵守数据保护法规
-
-## 贡献指南
-
-1. Fork项目
-2. 创建功能分支
-3. 提交更改
-4. 推送到分支
-5. 创建Pull Request
-
-## GPU机器部署（本地音色克隆）
-
-在另一台有显卡的机器上启用 VoxCPM 本地克隆：
+在后端虚拟环境里，先根据 [PyTorch 安装指引](https://pytorch.org/get-started/locally/) 安装与显卡驱动匹配的 torch 和 torchaudio。确认 FFmpeg 可用，再执行以下命令并重启后端。
 
 ```bash
-# 1. 安装PyTorch（按CUDA版本选择，参考 https://pytorch.org/get-started）
-pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu121
-
-# 2. 安装VoxCPM
-pip install voxcpm
+python -m pip install "voxcpm==2.0.3"
+python -m pip check
+python -c "import torch; print('CUDA', torch.cuda.is_available())"
 ```
 
-启动后端后访问以下端点自检：
-- `GET /api/system/resources` — 硬件能力诊断（GPU/CPU/内存/能力矩阵）
-- `GET /api/voice-clone/voxcpm/status` — VoxCPM就绪状态（首次合成时自动从HuggingFace下载模型约1GB）
+默认模型为 [openbmb/VoxCPM2](https://github.com/OpenBMB/VoxCPM)。首次使用可能需要下载权重，离线部署可把 `VOXCPM_MODEL_ID` 指向已有模型目录。打开 [本机语音状态](http://127.0.0.1:8000/api/voice-clone/voxcpm/status) 检查依赖、设备和加载状态。实际合成是否正常以试听为准。
 
-使用流程：
-1. `POST /api/voice-clone/voxcpm` 上传15-45秒参考音频（可传`transcript`文字转写；不传会用MiMo ASR自动提取）
-2. 用返回的`voice_id`（`voxcpm_`前缀）调用 `/api/tts` 或对话接口即可用克隆音色说话
-3. 克隆相似度不佳时可 `PUT /api/voice-clone/voxcpm/{id}/transcript` 补充修正转写
+- **本地生成声** 无需录音。需要更稳定的个人音色时可导入参考录音。
+- **参考音色** 使用本人或获授权的 3–30 秒清晰单人录音，建议使用目标方言，文件不超过 8 MB。确认授权后导入、试听、保存。录音存到运行后端的主机，导入流程不调用云端转写。确认框是用户声明，应用无法核验权属。
+- **合成方式** 使用参考音频进行推理。普通话在提供准确逐字稿且语速默认时使用续读，其他情况使用声音参考和语种指令。音色、语气和发音需实际试听，无法保证一致。模型无法使用时保留文字并显示错误。
+- **撤销** 删除本地音色会移除参考文件和本版本对应的合成缓存。使用它的伴侣改用本地生成声。旧版无授权记录的音色需要重新导入。
+- **云端** 默认声会把回复文字发往 MiMo。选择本地音色只改变合成环节，麦克风录音仍交给配置的识别服务。旧版 [Noiz 接口](NOIZ_VOICE_CLONE_USAGE.md) 仍可单独调用。
 
-可选环境变量：`VOXCPM_MODEL_ID`、`VOXCPM_INFERENCE_TIMESTEPS`（默认10，越小越快）、`VOXCPM_CFG_VALUE`（默认2.0）
+## 性格和记忆怎样变化
 
-## 人格调优闭环
+- 创建时可粘贴已获许可、去除隐私的说话示例。配置了对话模型后会把最多 8,000 字示例发给模型分析。模型不可用时按句长和措辞估算。可手动调整五项性格参数，或用文字反馈更新设定。
+- 自动记忆根据明确的第一人称偏好、“记住…”及部分风格反馈提取。仅从用户原话提取，规则会漏记或误判。说话习惯在后续对话中影响回答，删除对应记忆可以撤销长期影响。个性变化来自设定与上下文，不会训练基础模型。
+- 每轮参考同一会话最多 12 条近期消息，跨会话按关键词与时间检索最多 6 条个人信息或往事、3 条说话习惯。记忆内容可随对话发给配置的模型。选装 `chromadb` 与 `sentence-transformers` 并设置 `VECTOR_MEMORY=true` 后可额外检索同一会话的语义相关消息。
+- **新对话** 会换一个会话，保留长期记忆。刷新默认恢复这位伴侣最近一次会话的 20 条消息。**关闭自动记忆** 仅停止自动提取。**删除单条记忆** 保留聊天原文。需要彻底移除当前伴侣的会话内容时，选择 **清空全部聊天和记忆**，性格设定和音色库另行管理。
+- 旧版人格文件会补充默认设置。旧 Chroma 集合没有可靠的伴侣归属，因此保留旧数据但不自动参与新会话检索，升级前请备份。
 
-- 蒸馏：`POST /api/persona/distill` 从聊天记录/直播语料自动生成人格Skill
-- 评估：`POST /api/persona/{id}/evaluate` 探针采样+LLM评审（一致性/自然度/独特性打分）
-- 优化：`POST /api/persona/{id}/optimize` 根据反馈自动调整风格参数并升版本
-- 历史：`GET /api/persona/{id}/history` 查看全部评估与优化记录
+## 数据边界
 
-## 多模态交互
+这是单人本机应用。伴侣 ID 用于区分角色，服务没有账户鉴权和多用户隔离。请勿直接暴露到公网或不可信局域网。设定、记忆、录音和音频缓存以明文保存在后端，分别位于 `data/`、`voice_clones/` 和 `audio_cache/`。浏览器只在本地存放当前伴侣与会话 ID。不要把密钥、私人对话、参考音频或运行时数据提交到 Git。删除本机数据不会删除外部服务保留的数据。
 
-- 看图聊天：`POST /api/multimodal/image` 上传图片+提问，视觉模型结合当前人格回复，回复记入记忆。前端入口在侧边栏"设置 → 看图聊天"。
+## 开发与验证
+
+| 接口 | 用途 |
+| --- | --- |
+| `GET /api/persona/dialects` | 方言列表及试听文本 |
+| `POST /api/persona`、`PUT /api/persona/{id}` | 设置 `mode`、`dialect`、`voice_id`、`auto_memory` 等字段 |
+| `GET /api/persona/{id}/notes`、`POST /api/persona/{id}/notes` | 读取或添加 `fact`、`story`、`style` 记忆 |
+| `PUT /api/persona/{id}/notes/{note_id}`、`DELETE /api/persona/{id}/notes/{note_id}` | 修改或删除单条记忆 |
+| `DELETE /api/persona/{id}/memory` | 清空该伴侣的聊天、长期记忆和关联聊天音频 |
+| `POST /api/conversation`、`POST /stream/conversation/sse` | 发送 `persona_id`、`conversation_id`、`message` 及可选的 `voice_input` |
+| `POST /api/voice-clone/voxcpm` | 传 `voice_name`、Base64 格式的 `audio_data`、`authorized: true` 和可选 `transcript` |
+| `POST /api/tts` | 提交 `text`、`dialect` 和 `voice_id` 试听 |
+
+在各自目录运行测试。后端测试使用临时数据、生成的测试波形与模型替身，不调用收费模型。
+
+```bash
+(cd backend && python -m unittest discover -s tests -v)
+(cd frontend && npm run lint && npm run build)
+```
+
+真实验收时，先试听生成声，再用同一段文字对比获授权的参考音色。检查方言发音、长句完整性与停顿，切换伴侣后确认音色和记忆没有串用。语音通话还需实测麦克风、识别准确率、首句延迟和插话体验。
 
 ## 许可证
 
 MIT License
-
-## 联系方式
-
-如有问题或建议，请通过以下方式联系：
-- 提交Issue
-- 发送邮件
-- 加入讨论群
-
----
-
-**注意**: 本项目为开源项目，使用第三方API服务可能需要付费。请遵守各API服务商的使用条款。

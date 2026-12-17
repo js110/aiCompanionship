@@ -1,210 +1,105 @@
-import React, { useState, useRef, useEffect } from 'react'
-import { Send, Bot, User, Volume2, Loader2 } from 'lucide-react'
-import { Message } from '../types'
+import { useEffect, useRef, useState } from 'react'
+import { ArrowUp, BookmarkPlus, ImageIcon, Loader2, Mic, Square, Volume2, VolumeX, AudioLines } from 'lucide-react'
 import ReactMarkdown from 'react-markdown'
 import remarkGfm from 'remark-gfm'
+import type { Message, PersonaSkill } from '../types'
+import { Portrait } from './Sidebar'
 
-interface ChatInterfaceProps {
+interface Props {
+  profile: PersonaSkill
   messages: Message[]
-  isLoading: boolean
-  onSendMessage: (content: string) => void
-  onVoiceInput?: () => void
-  isRecording?: boolean
+  busy: boolean
+  recording: boolean
+  voice: boolean
+  onVoice: () => void
+  onRecord: () => void
+  onImage: () => void
+  onSound: () => void
+  onSend: (text: string) => void
+  onNote: (text: string) => void
+  onPlay: (url: string) => void
+  playing: boolean
+  stop: () => void
+  notice: string
+  dismiss: () => void
 }
 
-const ChatInterface: React.FC<ChatInterfaceProps> = ({
-  messages,
-  isLoading,
-  onSendMessage,
-  onVoiceInput,
-  isRecording = false,
-}) => {
+export default function ChatInterface(props: Props) {
+  const { profile, messages, busy, recording, voice, playing, notice } = props
   const [input, setInput] = useState('')
-  const messagesEndRef = useRef<HTMLDivElement>(null)
-  const inputRef = useRef<HTMLTextAreaElement>(null)
-
-  // 自动滚动到底部
+  const end = useRef<HTMLDivElement>(null)
+  const field = useRef<HTMLTextAreaElement>(null)
+  const memorial = profile.mode === 'memorial'
+  const suggestions = memorial ? ['我今天很想念家人', '一起回忆一顿家常饭', '我想写一封信']
+      : profile.mode === 'idol' ? ['陪我聊聊喜欢的歌', '给我一点上台的勇气', '一起想象一场演唱会']
+        : ['今天有点累', '和你分享一件开心事', '陪我随便聊聊']
+  useEffect(() => { end.current?.scrollIntoView({ block: 'nearest' }) }, [messages, busy])
   useEffect(() => {
-    messagesEndRef.current?.scrollIntoView({ behavior: 'smooth' })
-  }, [messages])
-
-  // 自动调整输入框高度
-  useEffect(() => {
-    if (inputRef.current) {
-      inputRef.current.style.height = 'auto'
-      inputRef.current.style.height = `${Math.min(inputRef.current.scrollHeight, 120)}px`
-    }
+    if (!field.current) return
+    field.current.style.height = 'auto'
+    field.current.style.height = Math.min(field.current.scrollHeight, 130) + 'px'
   }, [input])
 
-  const handleSubmit = (e: React.FormEvent) => {
-    e.preventDefault()
-    if (input.trim() && !isLoading) {
-      onSendMessage(input)
-      setInput('')
-    }
+  function submit() {
+    if (busy || recording || !input.trim()) return
+    props.onSend(input.trim())
+    setInput('')
   }
-
-  const handleKeyDown = (e: React.KeyboardEvent) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
-      e.preventDefault()
-      handleSubmit(e)
-    }
-  }
-
-  const formatTime = (date: Date) => {
-    return date.toLocaleTimeString('zh-CN', {
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-  }
-
-  const playAudio = (audioUrl: string) => {
-    const audio = new Audio(audioUrl)
-    audio.play().catch(console.error)
-  }
-
-  return (
-    <div className="flex flex-col h-full">
-      {/* 消息列表 */}
-      <div className="flex-1 overflow-y-auto p-4 md:p-6 scrollbar-thin">
-        <div className="max-w-3xl mx-auto space-y-6">
-          {messages.map((message) => (
-            <div
-              key={message.id}
-              className={`flex gap-4 message-animation ${
-                message.role === 'user' ? 'flex-row-reverse' : ''
-              }`}
-            >
-              {/* 头像 */}
-              <div className={`flex-shrink-0 w-10 h-10 rounded-full flex items-center justify-center ${
-                message.role === 'user'
-                  ? 'bg-gradient-to-br from-blue-500 to-blue-600'
-                  : 'bg-gradient-to-br from-purple-500 to-pink-500'
-              }`}>
-                {message.role === 'user' ? (
-                  <User className="w-5 h-5 text-white" />
-                ) : (
-                  <Bot className="w-5 h-5 text-white" />
-                )}
-              </div>
-
-              {/* 消息内容 */}
-              <div className={`flex-1 max-w-[80%] ${
-                message.role === 'user' ? 'text-right' : ''
-              }`}>
-                <div className={`inline-block px-4 py-3 rounded-2xl ${
-                  message.role === 'user'
-                    ? 'bg-blue-100 text-gray-800 rounded-tr-none'
-                    : 'bg-gray-100 text-gray-800 rounded-tl-none'
-                }`}>
-                  <div className="prose prose-sm max-w-none">
-                    <ReactMarkdown remarkPlugins={[remarkGfm]}>
-                      {message.content}
-                    </ReactMarkdown>
-                  </div>
-                  
-                  {/* 音频播放按钮 */}
-                  {message.audioUrl && message.role === 'assistant' && (
-                    <button
-                      onClick={() => playAudio(message.audioUrl!)}
-                      className="mt-2 inline-flex items-center space-x-1 text-sm text-blue-600 hover:text-blue-700"
-                    >
-                      <Volume2 className="w-4 h-4" />
-                      <span>播放语音</span>
-                    </button>
-                  )}
-                </div>
-                
-                {/* 时间戳 */}
-                <div className={`mt-1 text-xs text-gray-500 ${
-                  message.role === 'user' ? 'text-right' : ''
-                }`}>
-                  {formatTime(message.timestamp)}
-                </div>
-              </div>
-            </div>
-          ))}
-
-          {/* 加载指示器 */}
-          {isLoading && (
-            <div className="flex gap-4">
-              <div className="flex-shrink-0 w-10 h-10 rounded-full bg-gradient-to-br from-purple-500 to-pink-500 flex items-center justify-center">
-                <Bot className="w-5 h-5 text-white" />
-              </div>
-              <div className="flex-1 max-w-[80%]">
-                <div className="inline-block px-4 py-3 bg-gray-100 rounded-2xl rounded-tl-none">
-                  <div className="flex items-center space-x-2">
-                    <Loader2 className="w-4 h-4 animate-spin text-gray-500" />
-                    <span className="text-gray-600">思考中...</span>
-                  </div>
-                </div>
-              </div>
-            </div>
-          )}
-
-          <div ref={messagesEndRef} />
+  return <>
+    <div className="thread">
+      {!messages.length && !busy && <section className="welcome">
+        <div className="dusk" aria-hidden="true">
+          <div className="sun"/><div className="range far"/><div className="range near"/>
+          <div className="water"/><div className="light"/><div className="birds"/><div className="birds pair"/>
         </div>
-      </div>
-
-      {/* 输入区域 */}
-      <div className="border-t bg-white/90 backdrop-blur-sm">
-        <div className="max-w-3xl mx-auto p-4">
-          <form onSubmit={handleSubmit} className="relative">
-            <textarea
-              ref={inputRef}
-              value={input}
-              onChange={(e) => setInput(e.target.value)}
-              onKeyDown={handleKeyDown}
-              placeholder="输入消息... (Shift+Enter换行，Enter发送)"
-              disabled={isLoading}
-              className="w-full px-16 py-3 pr-12 bg-gray-50 border border-gray-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent resize-none min-h-[56px] max-h-[120px] disabled:opacity-50"
-              rows={1}
-            />
-            
-            {/* 左侧语音输入按钮 */}
-            <button
-              type="button"
-              onClick={onVoiceInput}
-              disabled={isLoading || !onVoiceInput}
-              className={`absolute left-3 bottom-3 p-2 rounded-lg transition-all disabled:opacity-50 disabled:cursor-not-allowed ${
-                isRecording
-                  ? 'bg-red-100 text-red-600 hover:bg-red-200'
-                  : 'bg-blue-100 text-blue-600 hover:bg-blue-200'
-              }`}
-              title={isRecording ? '停止录音' : '语音输入'}
-            >
-              {isRecording ? (
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M5 13l4 4L19 7"></path>
-                </svg>
-              ) : (
-                <svg className="w-5 h-5" fill="none" stroke="currentColor" viewBox="0 0 24 24" xmlns="http://www.w3.org/2000/svg">
-                  <path strokeLinecap="round" strokeLinejoin="round" strokeWidth="2" d="M19 11a7 7 0 01-7 7m0 0a7 7 0 01-7-7m7 7v4m0 0H8m4 0h4m-4-8a3 3 0 01-3-3V5a3 3 0 116 0v6a3 3 0 01-3 3z"></path>
-                </svg>
-              )}
-            </button>
-            
-            {/* 右侧发送按钮 */}
-            <button
-              type="submit"
-              disabled={isLoading || !input.trim()}
-              className="absolute right-3 bottom-3 p-2 bg-gradient-to-r from-blue-500 to-blue-600 text-white rounded-lg hover:from-blue-600 hover:to-blue-700 transition-all disabled:opacity-50 disabled:cursor-not-allowed"
-            >
-              {isLoading ? (
-                <Loader2 className="w-5 h-5 animate-spin" />
-              ) : (
-                <Send className="w-5 h-5" />
-              )}
-            </button>
-          </form>
-          
-          <div className="mt-2 text-xs text-gray-500 text-center">
-            <p>AI会记住你们的对话，并在后续聊天中引用</p>
+        <h1>{memorial ? '今天，想起了什么？' : '今天过得怎么样？'}</h1>
+        <p>{memorial ? '在这里慢慢讲，留住你记得的那些瞬间。' : '不着急，从你想说的那一句开始。'}</p>
+        <div className="suggestions">{suggestions.map(text => <button key={text} onClick={() => { setInput(text); field.current?.focus() }}>{text}</button>)}</div>
+      </section>}
+      <div className="turns">
+        {messages.map(m => <article key={m.id} className={'turn message-animation ' + m.role}>
+          {m.role === 'assistant' && <Portrait profile={profile}/>}
+          <div className="min-w-0">
+            <div className="bubble">
+              <ReactMarkdown remarkPlugins={[remarkGfm]} disallowedElements={['img']}>{m.content}</ReactMarkdown>
+            </div>
+            <div className="meta">
+              {m.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
+              {m.audioUrl && <button onClick={() => props.onPlay(m.audioUrl!)}><Volume2/>播放</button>}
+              {m.role === 'user' && <button disabled={busy || recording} onClick={() => props.onNote(m.content)}><BookmarkPlus/>记下来</button>}
+            </div>
           </div>
-        </div>
+        </article>)}
+        {busy && <div className="waiting"><Loader2 className="animate-spin" size={16}/>正在回应…</div>}
+        <div ref={end}/>
       </div>
     </div>
-  )
+    <div className="dock">
+      {notice && <div role="status" className="notice">{notice}<button onClick={props.dismiss} aria-label="关闭提示">×</button></div>}
+      <div className="composer">
+        <textarea ref={field} rows={1} value={input} maxLength={20000} onChange={e => setInput(e.target.value)}
+          aria-label="消息" placeholder={recording ? '正在录音，再点一次结束' : '想说点什么…'}
+          onKeyDown={e => {
+            if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
+              e.preventDefault()
+              submit()
+            }
+          }}/>
+        <div className="tools">
+          <button className="icon" title="看图聊天" onClick={props.onImage} disabled={busy || recording}><ImageIcon/></button>
+          <button className="icon" title={recording ? '停止录音并发送' : '语音输入'} onClick={props.onRecord} disabled={busy}>
+            {recording ? <Square color="#c24126"/> : <Mic/>}
+          </button>
+          <button className="icon" title="声音与方言" disabled={busy || recording} onClick={props.onSound}><AudioLines/></button>
+          <div className="flex-1"/>
+          {playing && <button className="quiet" onClick={props.stop}><Square/>停止播放</button>}
+          <button title="自动合成并播放" aria-pressed={voice} onClick={props.onVoice} className="quiet">
+            {voice ? <Volume2/> : <VolumeX/>}语音回复
+          </button>
+          <button className="send" aria-label="发送" disabled={busy || recording || !input.trim()} onClick={submit}><ArrowUp size={21}/></button>
+        </div>
+      </div>
+      <div className="disclosure">内容由 AI 生成{memorial ? ' · 以你的回忆为依据，无法与逝者本人通话' : profile.mode === 'idol' ? ' · 虚构互动，非艺人本人' : ' · 请勿输入敏感信息'}</div>
+    </div>
+  </>
 }
-
-export default ChatInterface

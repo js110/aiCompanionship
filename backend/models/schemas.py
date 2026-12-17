@@ -1,8 +1,16 @@
 from datetime import datetime, timezone
 from enum import Enum
-from typing import Any, Dict, List, Optional
+from typing import Annotated, Any, Dict, List, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, PrivateAttr, StrictBool, StringConstraints
+
+from services.dialects import Dialect
+
+VoiceID = Annotated[
+    str, StringConstraints(pattern=r"^(voxcpm_[0-9a-f]{12}|voxcpm_design|noiz_[a-zA-Z0-9_-]{1,128})$")
+]
+Mode = Literal["companion", "idol", "memorial"]
+Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
 
 def utc_now() -> datetime:
@@ -22,7 +30,8 @@ class Message(BaseModel):
 
 
 class ConversationRequest(BaseModel):
-    message: str = Field(min_length=1, max_length=20_000)
+    message: str = Field(min_length=1, max_length=20_000, pattern=r"\S")
+    persona_id: Optional[str] = None
     conversation_id: Optional[str] = None
     voice_input: bool = False
     stream: bool = False
@@ -32,17 +41,20 @@ class ConversationResponse(BaseModel):
     conversation_id: str
     message: str
     audio_url: Optional[str] = None
+    audio_error: Optional[str] = None
+    remembered: Optional[str] = None
     timestamp: datetime = Field(default_factory=utc_now)
 
 
 class VoiceRequest(BaseModel):
+    _scope: tuple[str, str] | None = PrivateAttr(default=None)
     text: str = Field(min_length=1, max_length=20_000)
     voice_model: str = "default"
     voice_id: Optional[str] = None
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
     pitch: float = Field(default=1.0, ge=0.25, le=4.0)
     volume: float = Field(default=1.0, ge=0.0, le=2.0)
-    dialect: str = ""
+    dialect: Dialect = "mandarin"
     media_type: str = "mp3"
 
 
@@ -75,13 +87,14 @@ class LLMProvider(str, Enum):
 
 class LLMConfig(BaseModel):
     provider: LLMProvider = LLMProvider.DEEPSEEK
-    model: str = "deepseek-v4-flash-vision-exp"
+    model: str = "deepseek-flash"
     temperature: float = Field(default=0.7, ge=0, le=2)
     max_tokens: int = Field(default=1024, ge=1, le=32_768)
 
 
 class VoiceCloneRequest(BaseModel):
-    audio_data: str = Field(min_length=1)
+    authorized: StrictBool
+    audio_data: str = Field(min_length=1, max_length=12_000_000)
     voice_name: str = Field(min_length=1, max_length=100)
     description: Optional[str] = Field(default=None, max_length=500)
 
@@ -112,8 +125,10 @@ class AudioAnalysisResponse(BaseModel):
 
 # ==================== 人格Skill系统 ====================
 
+
 class PersonaStyleParameters(BaseModel):
     """人格风格参数（0-100）"""
+
     tone: int = Field(default=50, ge=0, le=100)
     creativity: int = Field(default=50, ge=0, le=100)
     formality: int = Field(default=30, ge=0, le=100)
@@ -121,10 +136,23 @@ class PersonaStyleParameters(BaseModel):
     empathy: int = Field(default=70, ge=0, le=100)
 
 
-class PersonaSkill(BaseModel):
+class CompanionSettings(BaseModel):
+    mode: Mode = "companion"
+    dialect: Dialect = "mandarin"
+    voice_id: Optional[VoiceID] = None
+    auto_memory: bool = True
+
+
+class NoteRequest(BaseModel):
+    text: str = Field(min_length=1, max_length=400, pattern=r"\S")
+    kind: Literal["fact", "story", "style"] = "fact"
+
+
+class PersonaSkill(CompanionSettings):
     """人格技能"""
+
     id: str
-    name: str = Field(min_length=1, max_length=100)
+    name: Name
     description: str = Field(default="", max_length=500)
     version: str = "1.0.0"
     author: str = "user"
@@ -138,8 +166,8 @@ class PersonaSkill(BaseModel):
     updated_at: datetime = Field(default_factory=utc_now)
 
 
-class PersonaCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
+class PersonaCreateRequest(CompanionSettings):
+    name: Name
     description: str = Field(default="", max_length=500)
     system_prompt: str = Field(default="", max_length=20_000)
     style_parameters: PersonaStyleParameters = Field(default_factory=PersonaStyleParameters)
@@ -148,7 +176,11 @@ class PersonaCreateRequest(BaseModel):
 
 
 class PersonaUpdateRequest(BaseModel):
-    name: Optional[str] = Field(default=None, min_length=1, max_length=100)
+    name: Optional[Name] = None
+    mode: Optional[Mode] = None
+    dialect: Optional[Dialect] = None
+    voice_id: Optional[VoiceID] = None
+    auto_memory: Optional[bool] = None
     description: Optional[str] = Field(default=None, max_length=500)
     system_prompt: Optional[str] = Field(default=None, max_length=20_000)
     style_parameters: Optional[PersonaStyleParameters] = None
@@ -166,12 +198,14 @@ class ActivePersonaResponse(BaseModel):
 
 class PersonaDistillRequest(BaseModel):
     """人格蒸馏请求：从文本描述或对话示例蒸馏人格"""
+
     source_text: str = Field(min_length=10, max_length=50_000)
     persona_name: str = Field(min_length=1, max_length=100)
 
 
 class PersonaEvaluation(BaseModel):
     """人格质量评估结果"""
+
     persona_id: str
     consistency: int = Field(ge=0, le=100)
     naturalness: int = Field(ge=0, le=100)
@@ -184,6 +218,7 @@ class PersonaEvaluation(BaseModel):
 
 class PersonaOptimizeRequest(BaseModel):
     """人格优化请求：基于用户反馈微调风格参数"""
+
     feedback: Optional[str] = Field(default=None, max_length=2000)
 
 
@@ -201,6 +236,7 @@ class PersonaHistoryResponse(BaseModel):
 
 # ==================== 多模态 ====================
 
+
 class VisionChatResponse(BaseModel):
     conversation_id: str
     reply: str
@@ -208,6 +244,7 @@ class VisionChatResponse(BaseModel):
 
 
 class TTSStreamRequest(BaseModel):
+    dialect: Dialect = "mandarin"
     """流式TTS请求"""
     text: str = Field(min_length=1, max_length=20_000)
     voice_model: str = "default"
