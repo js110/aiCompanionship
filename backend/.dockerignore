@@ -1,0 +1,12 @@
+.env
+.env.*
+venv/
+.venv/
+__pycache__/
+data/
+voice_clones/
+voice_samples/
+chroma_db/
+audio_cache/
+models/
+logs/

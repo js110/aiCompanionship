@@ -16,7 +16,7 @@ class Settings(BaseSettings):
     # LLM API配置
     deepseek_api_key: Optional[str] = None
     deepseek_api_base_url: str = "https://api.deepseek.com"
-    deepseek_model: str = "deepseek-v4-flash-vision-exp"
+    deepseek_model: str = "deepseek-flash"
     zhipu_api_key: Optional[str] = None
     
     # 语音API配置
@@ -33,6 +33,8 @@ class Settings(BaseSettings):
     livekit_api_key: Optional[str] = None
     livekit_api_secret: Optional[str] = None
     
+    memory_db: str = "./data/memory.sqlite3"
+    vector_memory: bool = False
     # 数据库配置
     redis_url: str = "redis://localhost:6379/0"
     chroma_persist_directory: str = "./chroma_db"
@@ -43,7 +45,7 @@ class Settings(BaseSettings):
     cors_origins: str = "http://localhost:3000,http://localhost:5173"
     
     # 声音克隆配置
-    voice_clone_enabled: bool = False
+    voxcpm_model_id: str = "openbmb/VoxCPM2"
     
     # 模型配置
     embedding_model: str = "all-MiniLM-L6-v2"  # 更小的模型

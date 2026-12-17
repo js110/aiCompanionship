@@ -1,43 +1,52 @@
 import os
+
 # 设置环境变量解决tokenizers多线程fork问题
 os.environ['TOKENIZERS_PARALLELISM'] = 'false'
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, HTTPException, UploadFile, File
-from fastapi.middleware.cors import CORSMiddleware
-from fastapi.staticfiles import StaticFiles
-from fastapi.responses import FileResponse, StreamingResponse
-import uvicorn
-import uuid
 import json
-import asyncio
-from typing import List, Dict, Any
 import logging
 import time
+import uuid
+from typing import List
 
+import uvicorn
+from fastapi import (
+    FastAPI,
+    File,
+    HTTPException,
+    UploadFile,
+    WebSocket,
+    WebSocketDisconnect,
+)
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
+
+from api.persona_routes import configure_persona_service
+from api.persona_routes import router as persona_router
+from api.streaming_routes import configure_streaming_service, get_streaming_service
+from api.streaming_routes import router as streaming_router
+from api.system_routes import router as system_router
+from api.vision_routes import configure_vision_service
+from api.vision_routes import router as vision_router
+from api.voxcpm_routes import router as voxcpm_router
 from config import settings
 from models.schemas import (
-    ConversationRequest, ConversationResponse, 
-    VoiceRequest, VoiceResponse, Message, MessageRole,
-    SystemStatus, LLMConfig,
-    VoiceCloneRequest, VoiceCloneResponse, VoiceCloneListResponse,
-    AudioAnalysisResponse
+    ConversationRequest,
+    ConversationResponse,
+    SystemStatus,
+    VoiceCloneListResponse,
+    VoiceCloneRequest,
+    VoiceCloneResponse,
+    VoiceRequest,
+    VoiceResponse,
 )
+from services.livekit_agent import init_livekit_agent, shutdown_livekit_agent
 from services.llm_service import LLMService
 from services.memory_service import MemoryService
-from services.voice_service import VoiceService
 from services.persona_service import PersonaService
-from services.livekit_agent import init_livekit_agent, shutdown_livekit_agent
-from api.streaming_routes import configure_streaming_service, router as streaming_router
-from api.persona_routes import (
-    configure_persona_service,
-    router as persona_router,
-)
-from api.voxcpm_routes import router as voxcpm_router
-from api.system_routes import router as system_router
-from api.vision_routes import (
-    configure_vision_service,
-    router as vision_router,
-)
+from services.turn import Turn, resolve_persona
+from services.voice_service import VoiceService, purge_conversation_audio
+from services.voxcpm_service import VOXCPM_AVAILABLE
 
 os.makedirs("./logs", exist_ok=True)
 os.makedirs("./audio_cache", exist_ok=True)
@@ -112,7 +121,7 @@ async def startup_event():
     voice_service = VoiceService()
     persona_service = PersonaService()
     configure_streaming_service(llm_service, memory_service, voice_service, persona_service)
-    configure_persona_service(persona_service)
+    configure_persona_service(persona_service, memory_service)
     configure_vision_service(llm_service, memory_service, persona_service)
     
     # 初始化LiveKit Agent（如果配置了API密钥）
@@ -143,10 +152,10 @@ async def root():
         "version": "2.0.0",
         "status": "running",
         "features": [
-            "Real-time voice conversation",
-            "Voice cloning (Noiz.ai)",
-            "Memory system",
-            "LiveKit integration"
+            "Continuous voice conversation",
+            "Reference voices (VoxCPM2 / Noiz.ai)",
+            "Per-persona memory and dialects",
+            "LiveKit (experimental)"
         ]
     }
 
@@ -157,8 +166,8 @@ async def health_check():
     return SystemStatus(
         status="healthy",
         llm_available=bool(llm_service and llm_service.available),
-        tts_available=voice_service is not None,
-        stt_available=voice_service is not None,
+        tts_available=bool(settings.mimo_api_key or settings.noiz_api_key or VOXCPM_AVAILABLE),
+        stt_available=bool(settings.mimo_api_key or settings.noiz_api_key),
         memory_available=memory_service is not None,
         uptime=uptime
     )
@@ -171,102 +180,65 @@ async def create_conversation(request: ConversationRequest):
     
     conversation_id = request.conversation_id or str(uuid.uuid4())
     
-    # 获取相关记忆
-    similar_memories = memory_service.search_similar_memories(
-        request.message, conversation_id=conversation_id
-    )
-    
-    # 构建消息历史
-    messages = []
-    
-    # 系统提示词（来自当前激活人格）
-    system_prompt = persona_service.build_system_prompt() if persona_service else (
-        "你是一个贴心的AI陪伴助手，名字叫\"小伴\"。请用温暖、亲切的语气和用户对话，"
-        "提供情感支持和陪伴，回答简洁自然。"
-    )
-    
-    messages.append(Message(role=MessageRole.SYSTEM, content=system_prompt))
-    
-    # 添加上下文记忆
-    if similar_memories:
-        context = "以下是之前的相关对话，供你参考：\n"
-        for memory in similar_memories[:3]:  # 取最相关的3条
-            role = "用户" if memory.metadata.get("role") == "user" else "我"
-            context += f"{role}: {memory.text}\n"
-        messages.append(Message(role=MessageRole.SYSTEM, content=context))
-    
-    # 添加当前消息
-    messages.append(Message(role=MessageRole.USER, content=request.message))
-    
-    # 调用LLM
-    response_text = ""
-    async for chunk in llm_service.chat_completion(messages, stream=request.stream):
-        response_text += chunk
-    
-    # 存储对话到记忆
-    conversation_messages = [
-        Message(role=MessageRole.USER, content=request.message),
-        Message(role=MessageRole.ASSISTANT, content=response_text)
-    ]
-    memory_service.store_conversation(conversation_id, conversation_messages)
-    
-    # 生成语音（如果需要）
-    audio_url = None
-    if request.voice_input and voice_service:
-        voice_request = VoiceRequest(text=response_text)
-        voice_response = await voice_service.text_to_speech(voice_request)
-        audio_url = voice_response.audio_url
-    
+    if not llm_service.available:
+        raise HTTPException(503, "请先配置对话模型 DEEPSEEK_API_KEY")
+    turn = Turn.begin(persona_service, memory_service, request.persona_id, conversation_id, request.message)
+    try:
+        response_text = "".join([chunk async for chunk in llm_service.chat_completion(
+            turn.messages, stream=request.stream
+        )])
+        if not response_text.strip():
+            raise ValueError("empty response")
+    except Exception as exc:
+        logger.warning("对话模型不可用 (%s)", type(exc).__name__)
+        raise HTTPException(502, "对话模型没有返回有效内容，请检查模型和密钥") from exc
+
+    remembered = turn.finish(memory_service, response_text)
+    audio_url = audio_error = None
+    if request.voice_input:
+        try:
+            audio_url = (await voice_service.text_to_speech(turn.voice(response_text))).audio_url
+        except Exception as exc:
+            logger.warning("语音合成失败 (%s)", type(exc).__name__)
+            audio_error = "已保留文字回复，所选声音暂时无法合成，请在声音设置中试听。"
+
     return ConversationResponse(
-        conversation_id=conversation_id,
-        message=response_text,
-        audio_url=audio_url
+        conversation_id=conversation_id, message=response_text, audio_url=audio_url,
+        remembered=remembered, audio_error=audio_error,
     )
+
 
 @app.post("/api/tts", response_model=VoiceResponse)
 async def text_to_speech(request: VoiceRequest):
     """文本转语音"""
-    logger.info(f"收到TTS请求: {request.text[:50]}...")
-    
     if not voice_service:
-        logger.error("Voice service not available")
-        raise HTTPException(status_code=503, detail="Voice service not available")
-    
+        raise HTTPException(503, "语音服务尚未启动")
     try:
-        logger.info("调用voice_service.text_to_speech...")
-        result = await voice_service.text_to_speech(request)
-        logger.info(f"TTS成功: {result.audio_url}")
-        return result
-    except Exception as e:
-        logger.error(f"TTS处理失败: {type(e).__name__}: {e}")
-        import traceback
-        logger.error(traceback.format_exc())
-        raise HTTPException(status_code=500, detail=f"TTS处理失败: {str(e)}")
+        return await voice_service.text_to_speech(request)
+    except (ValueError, FileNotFoundError) as exc:
+        raise HTTPException(400, "音色或文本无效，请检查样本及转写") from exc
+    except Exception as exc:
+        raise HTTPException(503, "语音合成失败，请检查音色、模型依赖和密钥") from exc
+
 
 @app.post("/api/stt")
 async def speech_to_text(file: UploadFile = File(...)):
-    """语音转文本"""
-    logger.info(f"收到语音识别请求，文件名: {file.filename}")
-    
-    if not voice_service:
-        logger.error("Voice service not available")
-        raise HTTPException(status_code=503, detail="Voice service not available")
-    
-    audio_data = await file.read()
-    logger.info(f"读取音频数据，大小: {len(audio_data)} bytes")
-    
-    text = await voice_service.speech_to_text(audio_data)
-    logger.info(f"语音识别结果: '{text}'")
-    
-    return {"text": text}
+    audio = await file.read(8_000_001)
+    if not audio or len(audio) > 8_000_000:
+        raise HTTPException(400, "请提供 8 MB 以内的录音")
+    try:
+        return {"text": await voice_service.speech_to_text(audio)}
+    except Exception as exc:
+        raise HTTPException(503, "语音识别不可用，请检查 MiMo 配置和音频格式") from exc
+
 
 @app.get("/api/memories/{conversation_id}")
-async def get_conversation_memories(conversation_id: str):
+async def get_conversation_memories(conversation_id: str, persona_id: str | None = None):
     """获取对话记忆"""
     if not memory_service:
         raise HTTPException(status_code=503, detail="Memory service not available")
     
-    history = memory_service.get_conversation_history(conversation_id)
+    history = memory_service.get_conversation_history(conversation_id, persona_id=resolve_persona(persona_service, persona_id).id)
     return {
         "conversation_id": conversation_id,
         "memories": history,
@@ -274,12 +246,14 @@ async def get_conversation_memories(conversation_id: str):
     }
 
 @app.delete("/api/memories/{conversation_id}")
-async def clear_conversation_memories(conversation_id: str):
+async def clear_conversation_memories(conversation_id: str, persona_id: str | None = None):
     """清除对话记忆"""
     if not memory_service:
         raise HTTPException(status_code=503, detail="Memory service not available")
     
-    memory_service.clear_conversation_memories(conversation_id)
+    profile = resolve_persona(persona_service, persona_id)
+    memory_service.clear_conversation_memories(conversation_id, profile.id)
+    purge_conversation_audio(profile.id, conversation_id)
     return {"message": f"Memories cleared for conversation: {conversation_id}"}
 
 @app.get("/api/statistics")
@@ -297,13 +271,14 @@ async def get_statistics():
 @app.post("/api/voice-clone", response_model=VoiceCloneResponse)
 async def create_voice_clone(request: VoiceCloneRequest):
     """创建语音克隆（Noiz.ai）"""
-    logger.info(f"收到语音克隆请求: {request.voice_name}")
+    if not request.authorized:
+        raise HTTPException(403, "请确认拥有声音使用授权")
     
     try:
         # 解码base64音频数据
         import base64
         try:
-            audio_data = base64.b64decode(request.audio_data)
+            audio_data = base64.b64decode(request.audio_data, validate=True)
             logger.info(f"解码音频数据，大小: {len(audio_data)} bytes")
         except Exception as e:
             logger.error(f"解码base64音频数据失败: {e}")
@@ -339,10 +314,10 @@ async def create_voice_clone(request: VoiceCloneRequest):
         logger.info(f"语音克隆创建成功: {clone_info['voice_id']}")
         
         return VoiceCloneResponse(
-            voice_id=clone_info["voice_id"],
+            voice_id="noiz_" + clone_info["voice_id"].removeprefix("noiz_"),
             name=clone_info["name"],
             description=clone_info["description"],
-            created_at=clone_info["created_at"],
+            created_at=clone_info.get("created_at", ""),
             status=clone_info["status"],
             provider=clone_info["provider"]
         )
@@ -522,33 +497,18 @@ async def websocket_conversation(websocket: WebSocket):
             
             # 处理对话请求
             request = ConversationRequest(**message_data)
-            request.conversation_id = conversation_id
-            
-            # 流式响应
+            request.conversation_id = request.conversation_id or conversation_id
             if request.stream:
-                # 构建消息
-                messages = [
-                    Message(role=MessageRole.SYSTEM, content="你是一个贴心的AI陪伴助手。"),
-                    Message(role=MessageRole.USER, content=request.message)
-                ]
-                
-                # 流式返回LLM响应
-                async for chunk in llm_service.chat_completion(messages, stream=True):
-                    await websocket.send_text(json.dumps({
-                        "type": "chunk",
-                        "content": chunk,
-                        "conversation_id": conversation_id
-                    }))
-                
-                await websocket.send_text(json.dumps({
-                    "type": "complete",
-                    "conversation_id": conversation_id
-                }))
+                async for event in get_streaming_service().stream_conversation(
+                    request.message, request.conversation_id, request.voice_input, request.persona_id
+                ):
+                    if event["type"] == "text_chunk":
+                        event["type"] = "chunk"
+                    await websocket.send_json(event)
             else:
-                # 非流式响应
                 response = await create_conversation(request)
-                await websocket.send_text(json.dumps(response.dict()))
-                
+                await websocket.send_text(response.model_dump_json())
+
     except WebSocketDisconnect:
         manager.disconnect(websocket)
         logger.info(f"WebSocket disconnected: {conversation_id}")
@@ -563,7 +523,7 @@ if __name__ == "__main__":
     
     uvicorn.run(
         "main:app",
-        host="0.0.0.0",
+        host=os.getenv("BIND_HOST", "127.0.0.1"),
         port=settings.port,
         reload=settings.debug,
         log_level="info" if settings.debug else "warning"

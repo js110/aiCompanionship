@@ -15,6 +15,7 @@ export interface Conversation {
 }
 
 export interface ConversationRequest {
+  persona_id?: string
   message: string
   conversation_id?: string
   voice_input?: boolean
@@ -25,12 +26,16 @@ export interface ConversationResponse {
   conversation_id: string
   message: string
   audio_url?: string
+  audio_error?: string
+  remembered?: string
   timestamp: string
 }
 
 export interface VoiceRequest {
   text: string
   voice_model?: string
+  voice_id?: string | null
+  dialect?: string
   speed?: number
   pitch?: number
 }
@@ -73,7 +78,26 @@ export interface PersonaStyleParameters {
   empathy: number
 }
 
-export interface PersonaSkill {
+export const modes = { companion: '日常陪伴', idol: '偶像灵感', memorial: '亲人纪念' }
+
+export interface CompanionSettings {
+  mode: keyof typeof modes
+  dialect: string
+  voice_id: string | null
+  auto_memory: boolean
+}
+
+export interface Dialect { id: string; name: string; example: string }
+export interface Clone { clone_id: string; name: string; authorized?: boolean; audio_exists: boolean }
+export interface Note {
+  id: string
+  text: string
+  kind: 'fact' | 'story' | 'style'
+  source: 'manual' | 'chat'
+  updated: string
+}
+
+export interface PersonaSkill extends CompanionSettings {
   id: string
   name: string
   description: string
@@ -89,7 +113,7 @@ export interface PersonaSkill {
   updated_at: string
 }
 
-export interface PersonaCreateRequest {
+export interface PersonaCreateRequest extends Partial<CompanionSettings> {
   name: string
   description?: string
   system_prompt?: string
@@ -98,7 +122,7 @@ export interface PersonaCreateRequest {
   tags?: string[]
 }
 
-export interface PersonaUpdateRequest {
+export interface PersonaUpdateRequest extends Partial<CompanionSettings> {
   name?: string
   description?: string
   system_prompt?: string
@@ -135,6 +159,7 @@ export type StreamEvent =
       audio_url?: string | null
       memory_count: number
     }
+  | { type: 'audio_error'; error: string }
   | { type: 'error'; stream_id: string; error: string }
 
 // 连续语音状态机

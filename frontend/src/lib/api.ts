@@ -10,7 +10,7 @@ import type {
   PersonaCreateRequest,
   PersonaUpdateRequest,
   PersonaEvaluation,
-  StreamEvent,
+  StreamEvent, Note, Clone, Dialect,
 } from '../types'
 
 interface RawMemoriesResponse {
@@ -32,10 +32,67 @@ interface MemoriesResponse {
 
 const client = axios.create({
   baseURL: import.meta.env.VITE_API_BASE_URL ?? '',
-  timeout: 60_000,
+  timeout: 180_000,
 })
 
+export function audioSrc(url: string) {
+  return (import.meta.env.VITE_API_BASE_URL ?? '') + url
+}
+
+export function failure(e: unknown) {
+  const detail = axios.isAxiosError(e) ? e.response?.data?.detail : null
+  if (typeof detail === 'string') return detail
+  if (Array.isArray(detail)) return '请检查填写的内容或录音文件大小'
+  return '暂时无法完成，请检查后端连接后重试'
+}
+
 export const api = {
+  async dialects(): Promise<Dialect[]> {
+    return (await client.get('/api/persona/dialects')).data
+  },
+
+  async localVoiceStatus(): Promise<{ ready: boolean; model_id: string; device: string; hint: string }> {
+    return (await client.get('/api/voice-clone/voxcpm/status')).data
+  },
+
+  async clones(): Promise<Clone[]> {
+    return (await client.get('/api/voice-clone/voxcpm')).data.clones
+  },
+
+  async addVoice(file: File, name: string, transcript: string, authorized: boolean): Promise<{ voice_id: string }> {
+    const audio = await new Promise<string>((resolve, reject) => {
+      const reader = new FileReader()
+      reader.onload = () => resolve(String(reader.result).split(',')[1])
+      reader.onerror = reject
+      reader.readAsDataURL(file)
+    })
+    return (await client.post('/api/voice-clone/voxcpm', {
+      audio_data: audio, voice_name: name, transcript, authorized,
+    })).data
+  },
+
+  async removeVoice(id: string) {
+    await client.delete('/api/voice-clone/voxcpm/' + encodeURIComponent(id))
+  },
+
+  async notes(id: string): Promise<Note[]> {
+    return (await client.get('/api/persona/' + encodeURIComponent(id) + '/notes')).data
+  },
+
+  async saveNote(id: string, text: string, kind: Note['kind'], noteId?: string): Promise<Note[]> {
+    const url = '/api/persona/' + encodeURIComponent(id) + '/notes'
+    return (noteId ? await client.put(url + '/' + encodeURIComponent(noteId), { text, kind })
+      : await client.post(url, { text, kind })).data
+  },
+
+  async removeNote(id: string, noteId: string): Promise<Note[]> {
+    return (await client.delete('/api/persona/' + encodeURIComponent(id) + '/notes/' + encodeURIComponent(noteId))).data
+  },
+
+  async forgetAll(id: string) {
+    await client.delete('/api/persona/' + encodeURIComponent(id) + '/memory')
+  },
+
   async health(): Promise<SystemStatus> {
     const { data } = await client.get<SystemStatus>('/health')
     return data
@@ -67,6 +124,7 @@ export const api = {
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         message: request.message,
+        persona_id: request.persona_id,
         conversation_id: request.conversation_id,
         voice_input: request.voice_input ?? false,
       }),
@@ -171,11 +229,12 @@ export const api = {
 
   // ==================== 多模态 ====================
 
-  async visionChat(image: File, prompt: string, conversationId: string): Promise<{ conversation_id: string; reply: string; image_name?: string }> {
+  async visionChat(image: File, prompt: string, conversationId: string, personaId: string): Promise<{ conversation_id: string; reply: string; image_name?: string }> {
     const form = new FormData()
     form.append('file', image)
     form.append('prompt', prompt)
     form.append('conversation_id', conversationId)
+    form.append('persona_id', personaId)
     const { data } = await client.post('/api/multimodal/image', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
       timeout: 120_000,
@@ -185,8 +244,8 @@ export const api = {
 
   // ==================== 记忆 ====================
 
-  async getMemories(conversationId: string): Promise<MemoriesResponse> {
-    const { data } = await client.get<RawMemoriesResponse>(`/api/memories/${encodeURIComponent(conversationId)}`)
+  async getMemories(conversationId: string, personaId: string): Promise<MemoriesResponse> {
+    const { data } = await client.get<RawMemoriesResponse>(`/api/memories/${encodeURIComponent(conversationId)}`, { params: { persona_id: personaId } })
     return {
       conversation_id: data.conversation_id,
       count: data.count,
@@ -202,7 +261,7 @@ export const api = {
     }
   },
 
-  async clearMemories(conversationId: string): Promise<void> {
-    await client.delete(`/api/memories/${encodeURIComponent(conversationId)}`)
+  async clearMemories(conversationId: string, personaId: string): Promise<void> {
+    await client.delete(`/api/memories/${encodeURIComponent(conversationId)}`, { params: { persona_id: personaId } })
   },
 }
