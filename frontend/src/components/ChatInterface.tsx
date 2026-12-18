@@ -9,10 +9,9 @@ interface Props {
   profile: PersonaSkill
   messages: Message[]
   busy: boolean
-  recording: boolean
   voice: boolean
   onVoice: () => void
-  onRecord: () => void
+  onCall: () => void
   onImage: () => void
   onSound: () => void
   onSend: (text: string) => void
@@ -25,7 +24,7 @@ interface Props {
 }
 
 export default function ChatInterface(props: Props) {
-  const { profile, messages, busy, recording, voice, playing, notice } = props
+  const { profile, messages, busy, voice, playing, notice } = props
   const [input, setInput] = useState('')
   const end = useRef<HTMLDivElement>(null)
   const field = useRef<HTMLTextAreaElement>(null)
@@ -41,7 +40,7 @@ export default function ChatInterface(props: Props) {
   }, [input])
 
   function submit() {
-    if (busy || recording || !input.trim()) return
+    if (busy || !input.trim()) return
     props.onSend(input.trim())
     setInput('')
   }
@@ -66,7 +65,7 @@ export default function ChatInterface(props: Props) {
             <div className="meta">
               {m.timestamp.toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' })}
               {m.audioUrl && <button onClick={() => props.onPlay(m.audioUrl!)}><Volume2/>播放</button>}
-              {m.role === 'user' && <button disabled={busy || recording} onClick={() => props.onNote(m.content)}><BookmarkPlus/>记下来</button>}
+              {m.role === 'user' && <button disabled={busy} onClick={() => props.onNote(m.content)}><BookmarkPlus/>记下来</button>}
             </div>
           </div>
         </article>)}
@@ -78,7 +77,7 @@ export default function ChatInterface(props: Props) {
       {notice && <div role="status" className="notice">{notice}<button onClick={props.dismiss} aria-label="关闭提示">×</button></div>}
       <div className="composer">
         <textarea ref={field} rows={1} value={input} maxLength={20000} onChange={e => setInput(e.target.value)}
-          aria-label="消息" placeholder={recording ? '正在录音，再点一次结束' : '想说点什么…'}
+          aria-label="消息" placeholder="想说点什么…"
           onKeyDown={e => {
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
               e.preventDefault()
@@ -86,17 +85,17 @@ export default function ChatInterface(props: Props) {
             }
           }}/>
         <div className="tools">
-          <button className="icon" title="看图聊天" onClick={props.onImage} disabled={busy || recording}><ImageIcon/></button>
-          <button className="icon" title={recording ? '停止录音并发送' : '语音输入'} onClick={props.onRecord} disabled={busy}>
-            {recording ? <Square color="#c24126"/> : <Mic/>}
+          <button className="icon" title="看图聊天" onClick={props.onImage} disabled={busy}><ImageIcon/></button>
+          <button className="icon" title="实时语音通话" onClick={props.onCall} disabled={busy}>
+            <Mic/>
           </button>
-          <button className="icon" title="声音与方言" disabled={busy || recording} onClick={props.onSound}><AudioLines/></button>
+          <button className="icon" title="声音与方言" disabled={busy} onClick={props.onSound}><AudioLines/></button>
           <div className="flex-1"/>
           {playing && <button className="quiet" onClick={props.stop}><Square/>停止播放</button>}
-          <button title="自动合成并播放" aria-pressed={voice} onClick={props.onVoice} className="quiet">
-            {voice ? <Volume2/> : <VolumeX/>}语音回复
+          <button title="自动朗读文字回复" aria-pressed={voice} onClick={props.onVoice} className="quiet">
+            {voice ? <Volume2/> : <VolumeX/>}朗读回复
           </button>
-          <button className="send" aria-label="发送" disabled={busy || recording || !input.trim()} onClick={submit}><ArrowUp size={21}/></button>
+          <button className="send" aria-label="发送" disabled={busy || !input.trim()} onClick={submit}><ArrowUp size={21}/></button>
         </div>
       </div>
       <div className="disclosure">内容由 AI 生成{memorial ? ' · 以你的回忆为依据，无法与逝者本人通话' : profile.mode === 'idol' ? ' · 虚构互动，非艺人本人' : ' · 请勿输入敏感信息'}</div>

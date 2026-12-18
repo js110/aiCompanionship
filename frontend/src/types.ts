@@ -58,6 +58,7 @@ export interface SystemStatus {
   llm_available: boolean
   tts_available: boolean
   stt_available: boolean
+  s2s_configured: boolean
   memory_available: boolean
   uptime: number
 }
@@ -84,6 +85,7 @@ export interface CompanionSettings {
   mode: keyof typeof modes
   dialect: string
   voice_id: string | null
+  call_voice: string
   auto_memory: boolean
 }
 
@@ -131,39 +133,8 @@ export interface PersonaUpdateRequest extends Partial<CompanionSettings> {
   tags?: string[]
 }
 
-// ==================== 流式对话事件 ====================
-
-export type StreamEvent =
-  | { type: 'text_chunk'; stream_id: string; conversation_id: string; content: string }
-  | {
-      type: 'audio_chunk'
-      stream_id: string
-      index: number
-      text: string
-      audio_url: string
-      duration: number
-      first_chunk_latency_ms: number
-    }
-  | { type: 'audio_end'; stream_id: string; total_chunks: number }
-  | {
-      type: 'audio_info'
-      stream_id: string
-      audio_url: string
-      duration: number
-    }
-  | {
-      type: 'complete'
-      stream_id: string
-      conversation_id: string
-      full_response: string
-      audio_url?: string | null
-      memory_count: number
-    }
-  | { type: 'audio_error'; error: string }
-  | { type: 'error'; stream_id: string; error: string }
-
 // 连续语音状态机
-export type VoicePhase = 'idle' | 'listening' | 'recording' | 'thinking' | 'speaking'
+export type VoicePhase = 'idle' | 'connecting' | 'listening' | 'recording' | 'thinking' | 'speaking'
 
 // 人格质量评估
 export interface PersonaEvaluation {

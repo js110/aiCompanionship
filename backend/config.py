@@ -19,6 +19,9 @@ class Settings(BaseSettings):
     deepseek_model: str = "deepseek-flash"
     zhipu_api_key: Optional[str] = None
     
+    # Full-duplex calls use a server-side Volcengine Speech API key.
+    doubao_api_key: Optional[str] = None
+
     # 语音API配置
     mimo_api_key: Optional[str] = None
     mimo_api_base_url: str = "https://api.xiaomimimo.com/v1"
@@ -42,7 +45,7 @@ class Settings(BaseSettings):
     # 应用配置
     debug: bool = True
     port: int = 8000
-    cors_origins: str = "http://localhost:3000,http://localhost:5173"
+    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
     
     # 声音克隆配置
     voxcpm_model_id: str = "openbmb/VoxCPM2"

@@ -10,7 +10,7 @@ import type {
   PersonaCreateRequest,
   PersonaUpdateRequest,
   PersonaEvaluation,
-  StreamEvent, Note, Clone, Dialect,
+  Note, Clone, Dialect,
 } from '../types'
 
 interface RawMemoriesResponse {
@@ -101,63 +101,6 @@ export const api = {
   async sendMessage(request: ConversationRequest): Promise<ConversationResponse> {
     const { data } = await client.post<ConversationResponse>('/api/conversation', request)
     return data
-  },
-
-  async speechToText(audio: Blob, signal?: AbortSignal): Promise<{ text: string }> {
-    const form = new FormData()
-    const extension = audio.type.includes('webm') ? 'webm' : audio.type.includes('ogg') ? 'ogg' : 'wav'
-    form.append('file', audio, `recording.${extension}`)
-    const { data } = await client.post<{ text: string }>('/api/stt', form, { signal })
-    return data
-  },
-
-  /**
-   * SSE流式对话：产出 text_chunk / audio_chunk / audio_end / complete / error 事件
-   */
-  async *streamConversation(
-    request: ConversationRequest,
-    signal?: AbortSignal,
-  ): AsyncGenerator<StreamEvent> {
-    const base = import.meta.env.VITE_API_BASE_URL ?? ''
-    const response = await fetch(`${base}/stream/conversation/sse`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: request.message,
-        persona_id: request.persona_id,
-        conversation_id: request.conversation_id,
-        voice_input: request.voice_input ?? false,
-      }),
-      signal,
-    })
-
-    if (!response.ok || !response.body) {
-      throw new Error(`SSE请求失败: ${response.status}`)
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-
-      let boundary: number
-      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-        const rawEvent = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
-        for (const line of rawEvent.split('\n')) {
-          if (!line.startsWith('data: ')) continue
-          try {
-            yield JSON.parse(line.slice(6)) as StreamEvent
-          } catch {
-            // 忽略无法解析的事件
-          }
-        }
-      }
-    }
   },
 
   async textToSpeech(request: VoiceRequest): Promise<VoiceResponse> {

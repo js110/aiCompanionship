@@ -102,13 +102,13 @@ class MemoryService:
         rows.sort(key=lambda r: len(terms.intersection(r["content"].lower())), reverse=True)
         return [MemoryItem(id=r["id"], text=r["content"], metadata=r) for r in rows[:limit]]
 
-    def build_messages(self, persona: PersonaSkill, system: str, conversation_id: str, query: str):
+    def context(self, persona: PersonaSkill, system: str, conversation_id: str, query: str = ""):
         recent = self.get_conversation_history(
             conversation_id, min(12, settings.max_conversation_history), persona.id
         )
         notes = self.journal.recall(persona.id, query)
         # Keep user-supplied memories out of the system instruction.
-        if self.embedding_enabled:
+        if self.embedding_enabled and query:
             hits = self.search_similar_memories(query, 4, conversation_id, persona.id)
             seen = {m["content"] for m in recent}
             notes += [
@@ -136,6 +136,10 @@ class MemoryService:
                         signals.setdefault(key, hint)
         if signals:
             system += "\n按最近明确的交流偏好微调风格：" + "。".join(signals.values()) + "。"
+        return system, notes, list(reversed(recent))
+
+    def build_messages(self, persona: PersonaSkill, system: str, conversation_id: str, query: str):
+        system, notes, recent = self.context(persona, system, conversation_id, query)
         messages = [Message(role=MessageRole.SYSTEM, content=system)]
         if notes:
             messages.append(
@@ -147,7 +151,7 @@ class MemoryService:
                     ),
                 )
             )
-        messages.extend(Message(role=row["role"], content=row["content"][:1500]) for row in reversed(recent))
+        messages.extend(Message(role=row["role"], content=row["content"][:1500]) for row in recent)
         messages.append(Message(role=MessageRole.USER, content=query))
         return messages, len(notes)
 

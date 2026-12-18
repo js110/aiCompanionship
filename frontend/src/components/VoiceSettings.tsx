@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Play, Trash2 } from 'lucide-react'
+import { callVoices } from '../lib/callVoices'
 import { api, audioSrc, failure } from '../lib/api'
 import type { Clone, Dialect, PersonaSkill } from '../types'
 
@@ -11,6 +12,8 @@ interface Props {
 }
 
 export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: Props) {
+  const [callVoice, setCallVoice] = useState(profile.call_voice.split(':')[0])
+  const [clone, setClone] = useState(profile.call_voice.split(':')[1] ?? '')
   const [voice, setVoice] = useState(profile.voice_id ?? '')
   const [dialect, setDialect] = useState(profile.dialect)
   const [voices, setVoices] = useState<Clone[]>([])
@@ -38,10 +41,20 @@ export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: 
   }
 
   return <fieldset className="settings" disabled={busy}>
-    <label>聊天和朗读方言<select value={dialect} onChange={e => { setDialect(e.target.value); audio.current?.pause() }}>
+    <label>聊天、通话和朗读方言<select value={dialect} onChange={e => { setDialect(e.target.value); audio.current?.pause() }}>
       {dialects.map(d => <option value={d.id} key={d.id}>{d.name}</option>)}
     </select></label>
-    <label>回复音色<select value={voice} onChange={e => { setVoice(e.target.value); audio.current?.pause() }}>
+    <div>
+      <label>实时通话音色<select value={callVoice} onChange={e => setCallVoice(e.target.value)}>
+        {Object.entries(callVoices).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
+        <option value="clone">已授权的豆包复刻音色</option>
+      </select></label>
+      {callVoice === 'clone' && <label className="mt-3">豆包 3.0 复刻音色 ID
+        <input value={clone} maxLength={128} placeholder="请填写音色 ID，切勿填写密钥" onChange={e => setClone(e.target.value.trim())}/>
+      </label>}
+      <p className="hint">通话使用豆包实时语音。仅使用本人或已获授权的音色，本地参考录音不会上传。</p>
+    </div>
+    <label>文字朗读音色<select value={voice} onChange={e => { setVoice(e.target.value); audio.current?.pause() }}>
       <option value="">MiMo · 云端默认声</option>
       <option value="voxcpm_design">VoxCPM2 · 本地生成声</option>
       {voices.map(v => <option key={v.clone_id} value={'voxcpm_' + v.clone_id} disabled={!v.authorized || !v.audio_exists}>
@@ -59,9 +72,11 @@ export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: 
             audio.current.src = audioSrc(result.audio_url)
             await audio.current.play()
           }
-        })}><Play size={14}/>试听</button>
-        <button className="primary ml-auto" onClick={() => void run(async () =>
-          onSave(await api.updatePersona(profile.id, { dialect, voice_id: voice || null }))
+        })}><Play size={14}/>试听朗读</button>
+        <button className="primary ml-auto" disabled={callVoice === 'clone' && !/^[a-zA-Z0-9_-]{1,128}$/.test(clone)} onClick={() => void run(async () =>
+          onSave(await api.updatePersona(profile.id, {
+            dialect, voice_id: voice || null, call_voice: callVoice === 'clone' ? 'clone:' + clone : callVoice,
+          }))
         )}>保存并使用</button>
       </div>
       <audio ref={audio} controls className="w-full mt-3" />

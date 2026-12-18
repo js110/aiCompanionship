@@ -40,6 +40,7 @@ from models.schemas import (
     VoiceRequest,
     VoiceResponse,
 )
+from services.seeduplex import serve_call
 from services.livekit_agent import init_livekit_agent, shutdown_livekit_agent
 from services.llm_service import LLMService
 from services.memory_service import MemoryService
@@ -152,7 +153,7 @@ async def root():
         "version": "2.0.0",
         "status": "running",
         "features": [
-            "Continuous voice conversation",
+            "Seeduplex S2S voice calls",
             "Reference voices (VoxCPM2 / Noiz.ai)",
             "Per-persona memory and dialects",
             "LiveKit (experimental)"
@@ -168,6 +169,7 @@ async def health_check():
         llm_available=bool(llm_service and llm_service.available),
         tts_available=bool(settings.mimo_api_key or settings.noiz_api_key or VOXCPM_AVAILABLE),
         stt_available=bool(settings.mimo_api_key or settings.noiz_api_key),
+        s2s_configured=bool((settings.doubao_api_key or "").strip()),
         memory_available=memory_service is not None,
         uptime=uptime
     )
@@ -482,6 +484,11 @@ async def analyze_voice_clone_audio(file: UploadFile = File(...)):
         raise HTTPException(status_code=500, detail=f"分析音频失败: {str(e)}")
 
 # ==================== WebSocket API ====================
+
+@app.websocket("/ws/s2s")
+async def s2s_call(websocket: WebSocket):
+    await serve_call(websocket, persona_service, memory_service)
+
 
 @app.websocket("/ws/conversation")
 async def websocket_conversation(websocket: WebSocket):

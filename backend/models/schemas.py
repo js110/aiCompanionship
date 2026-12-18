@@ -9,6 +9,7 @@ from services.dialects import Dialect
 VoiceID = Annotated[
     str, StringConstraints(pattern=r"^(voxcpm_[0-9a-f]{12}|voxcpm_design|noiz_[a-zA-Z0-9_-]{1,128})$")
 ]
+CallVoice = Annotated[str, StringConstraints(pattern=r"^(tuanzi|xiaotian|yunzhou|clone:[a-zA-Z0-9_-]{1,128})$")]
 Mode = Literal["companion", "idol", "memorial"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
@@ -76,6 +77,7 @@ class SystemStatus(BaseModel):
     llm_available: bool
     tts_available: bool
     stt_available: bool
+    s2s_configured: bool
     memory_available: bool
     uptime: float = Field(ge=0)
 
@@ -140,6 +142,7 @@ class CompanionSettings(BaseModel):
     mode: Mode = "companion"
     dialect: Dialect = "mandarin"
     voice_id: Optional[VoiceID] = None
+    call_voice: CallVoice = "tuanzi"
     auto_memory: bool = True
 
 
@@ -180,6 +183,7 @@ class PersonaUpdateRequest(BaseModel):
     mode: Optional[Mode] = None
     dialect: Optional[Dialect] = None
     voice_id: Optional[VoiceID] = None
+    call_voice: Optional[CallVoice] = None
     auto_memory: Optional[bool] = None
     description: Optional[str] = Field(default=None, max_length=500)
     system_prompt: Optional[str] = Field(default=None, max_length=20_000)

@@ -1,0 +1,294 @@
+"""One Volcengine Seeduplex session per call. Captions never drive inference."""
+
+import asyncio
+import base64
+import json
+import logging
+from collections import deque
+from contextlib import suppress
+from dataclasses import dataclass
+
+from fastapi import WebSocket, WebSocketDisconnect
+from websockets.asyncio.client import connect
+
+from config import settings
+from models.schemas import PersonaSkill
+from services.memory_service import MemoryService
+from services.persona_service import PersonaService
+
+logger = logging.getLogger(__name__)
+
+ENDPOINT = "wss://openspeech.bytedance.com/api/v3/duplex/realtime/dialogue"
+VOICES = {
+    "tuanzi": "multi_female_tuanzi_v3_uranus_bigtts",
+    "xiaotian": "multi_male_taocheng_v3_uranus_bigtts",
+    "yunzhou": "multi_male_m191_v3_uranus_bigtts",
+}
+TRANSCRIPTION = "conversation.item.input_audio_transcription."
+FRAME_BYTES = 640  # 20 ms, 16 kHz, mono PCM16LE
+
+
+def session_create(personas: PersonaService, memory: MemoryService, profile: PersonaSkill, session: str):
+    system, notes, recent = memory.context(profile, personas.build_system_prompt(profile), session)
+    # Seeduplex accepts only paired history. Keep free-form notes in user context,
+    # never in the privileged instructions or in the durable transcript.
+    context = []
+    if notes:
+        context.extend([
+            {"role": "user", "text": "已保存的背景资料，仅供参考：" + json.dumps(notes, ensure_ascii=False)},
+            {"role": "assistant", "text": "我会在相关时参考这些资料。"},
+        ])
+    for left, right in zip(recent, recent[1:]):
+        if left["role"] == "user" and right["role"] == "assistant":
+            context.extend({"role": row["role"], "text": row["content"][:1500]} for row in (left, right))
+
+    extra = {}
+    if profile.dialect != "mandarin":
+        extra["explicit_dialect"] = "wuyu" if profile.dialect == "wu" else profile.dialect
+    if profile.call_voice.startswith("clone:"):
+        voice = profile.call_voice.removeprefix("clone:")
+        extra["model_id"] = "doubao-seed-tts-3.0"
+    else:
+        voice = VOICES[profile.call_voice]
+    return {
+        "type": "session.create",
+        "session": {
+            "model": "1.2.6.1",
+            "instructions": system + "\n这是实时通话。用自然短句交流，根据对方的语气调整语速和情绪，留出接话的时间。",
+            "audio": {
+                "input": {"format": {"type": "pcm", "rate": 16000}},
+                "output": {"format": {"type": "pcm_s16le", "rate": 24000}, "voice": voice},
+            },
+        },
+        "extension": {
+            "dialog": {"dialog_context": context} if context else {},
+            "tts": {"extra": extra},
+        },
+    }
+
+
+class CallError(Exception):
+    """Only locally defined messages are safe to show in the browser."""
+
+
+@dataclass
+class Exchange:
+    number: int
+    item_id: str = ""
+    response_id: str = ""
+    user: str = ""
+    reply: str = ""
+    final_user: bool = False
+    final_reply: bool = False
+    audio: bool = False
+    ended: bool = False
+    played: bool = False
+    cancelled: bool = False
+    saved: bool = False
+
+
+class Call:
+    def __init__(self, browser, upstream, profile, session, memory):
+        self.browser = browser
+        self.upstream = upstream
+        self.profile = profile
+        self.session = session
+        self.memory = memory
+        self.turn = Exchange(0)
+        self.old_ids = deque(maxlen=64)
+        self.muted = False
+        self.completed = asyncio.Queue(maxsize=8)
+
+    async def emit(self, kind, **data):
+        await self.browser.send_json({"type": kind, "turn": self.turn.number, **data})
+
+    def commit(self, turn):
+        # A provider can finish generating while seconds of audio remain queued.
+        # Save only after this exact turn has actually finished playing.
+        if turn.saved or turn.cancelled or not (turn.ended and turn.audio and turn.played):
+            return
+        if not (turn.final_user and turn.final_reply and turn.user.strip() and turn.reply.strip()):
+            return
+        turn.saved = True
+        self.completed.put_nowait((turn.number, turn.user.strip(), turn.reply.strip()))
+
+    async def persist(self):
+        # Even with slow optional embeddings, don't pause the 20 ms microphone stream.
+        while True:
+            number, user, reply = await self.completed.get()
+            try:
+                await asyncio.to_thread(self.memory.finish_turn, self.profile, self.session, user, reply)
+                await self.browser.send_json({
+                    "type": "exchange", "turn": number, "user": user, "reply": reply,
+                })
+            finally:
+                self.completed.task_done()
+
+    async def upload(self):
+        while True:
+            frame = await self.browser.receive()
+            if frame["type"] == "websocket.disconnect":
+                return
+            pcm = frame.get("bytes")
+            if pcm is not None:
+                if len(pcm) != FRAME_BYTES or self.muted:
+                    raise CallError("麦克风音频帧格式错误，请重新连接。")
+                await self.upstream.send(json.dumps({
+                    "type": "input_audio_buffer.append", "audio": base64.b64encode(pcm).decode("ascii"),
+                }))
+                continue
+            text = frame.get("text") or ""
+            if len(text) > 160:
+                raise CallError("无效的通话指令。")
+            action = json.loads(text)
+            kind = action["type"]
+            if kind == "stop":
+                return
+            if kind in ("mute", "unmute"):
+                self.muted = kind == "mute"
+                await self.upstream.send(json.dumps({"type": f"input_audio_{kind}.commit"}))
+            elif kind in ("played", "interrupt"):
+                turn = self.turn
+                if action.get("turn") != turn.number:
+                    continue
+                if kind == "played" and turn.ended:
+                    turn.played = True
+                    self.commit(turn)
+                elif kind == "interrupt":
+                    turn.cancelled = True
+                    if not turn.ended:
+                        await self.upstream.send('{"type":"response.cancel"}')
+            else:
+                raise CallError("无效的通话指令。")
+
+    async def handle(self, event):
+        kind = event["type"]
+        if kind == "error":
+            raise CallError("豆包实时通话返回错误，请检查音色权限、额度及网络。")
+        turn = self.turn
+        if kind.startswith(TRANSCRIPTION):
+            item = event.get("item_id") or ""
+            if item and item in self.old_ids:
+                return
+            if kind == TRANSCRIPTION + "started":
+                for identifier in (turn.item_id, turn.response_id):
+                    if identifier:
+                        self.old_ids.append(identifier)
+                self.turn = Exchange(turn.number + 1, item_id=item)
+                await self.emit("speech")
+                return
+            if turn.cancelled or (turn.item_id and item and item != turn.item_id):
+                return
+            if kind == TRANSCRIPTION + "failed":
+                turn.cancelled = True
+                await self.emit("interrupted")
+                return
+            if kind == TRANSCRIPTION + "delta":
+                turn.user += event.get("delta") or ""
+            elif kind == TRANSCRIPTION + "completed":
+                turn.final_user = True
+                turn.user = event.get("transcript") or turn.user
+            else:
+                return
+            await self.emit("caption", text=turn.user, final=turn.final_user)
+            self.commit(turn)
+            return
+
+        response = event.get("response_id") or ""
+        if response and (response in self.old_ids or (turn.response_id and turn.response_id != response)):
+            return
+        if kind == "response.canceled":
+            if not turn.cancelled and (turn.audio or turn.reply or turn.response_id):
+                turn.cancelled = True
+                await self.emit("interrupted")
+            return
+        if turn.cancelled or turn.saved or not kind.startswith("response.output_"):
+            return
+        if response:
+            turn.response_id = response
+        if kind in ("response.output_text.delta", "response.output_text.done"):
+            if kind.endswith(".delta"):
+                turn.reply += event.get("delta") or ""
+            else:
+                turn.final_reply = True
+                turn.reply = event.get("text") or turn.reply
+            await self.emit("reply", text=turn.reply)
+            self.commit(turn)
+        elif kind == "response.output_audio.delta" and not turn.ended:
+            pcm = base64.b64decode(event["delta"], validate=True)
+            if not pcm or len(pcm) % 2:
+                raise CallError("模型返回了无效音频。")
+            turn.audio = True
+            await self.browser.send_bytes(pcm)
+        elif kind == "response.output_audio.done" and not turn.ended:
+            turn.ended = True
+            await self.emit("audio_end")
+
+    async def download(self):
+        while True:
+            event = json.loads(await self.upstream.recv())
+            if event["type"] == "session.closed":
+                await self.emit("closed")
+                return
+            await self.handle(event)
+
+    async def run(self):
+        writer = asyncio.create_task(self.persist())
+        tasks = [asyncio.create_task(self.upload()), asyncio.create_task(self.download()), writer]
+        try:
+            done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
+        finally:
+            for task in tasks[:2]:
+                task.cancel()
+            await asyncio.gather(*tasks[:2], return_exceptions=True)
+            try:
+                if not writer.done():
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(self.completed.join(), timeout=2)
+            finally:
+                writer.cancel()
+                await asyncio.gather(writer, return_exceptions=True)
+
+
+async def serve_call(browser: WebSocket, personas: PersonaService, memory: MemoryService):
+    # WebSocket handshakes bypass CORS middleware. Never proxy arbitrary URLs,
+    # credentials, instructions or client-provided transcripts.
+    if browser.headers.get("origin") not in settings.cors_origins_list:
+        await browser.close(code=1008)
+        return
+    await browser.accept()
+    try:
+        profile = personas.get_persona(browser.query_params.get("persona_id", ""))
+        session = browser.query_params.get("conversation_id", "").strip()
+        if not profile or not session or len(session) > 128:
+            raise CallError("伴侣或会话无效，请刷新后重试。")
+        key = (settings.doubao_api_key or "").strip()
+        if not key:
+            raise CallError("请在后端 .env 中设置 DOUBAO_API_KEY 并重启。")
+        request = session_create(personas, memory, profile, session)
+        async with connect(
+            ENDPOINT, additional_headers={"X-Api-Key": key}, open_timeout=10,
+            close_timeout=2, compression=None, max_size=2**20, max_queue=16,
+        ) as upstream:
+            await upstream.send(json.dumps(request, ensure_ascii=False))
+            ack = json.loads(await asyncio.wait_for(upstream.recv(), timeout=10))
+            if ack.get("type") != "session.created":
+                raise CallError("豆包未能创建会话，请检查实时语音服务、密钥和音色权限。")
+            try:
+                await browser.send_json({"type": "ready"})
+                await Call(browser, upstream, profile, session, memory).run()
+            finally:
+                with suppress(Exception):
+                    await asyncio.wait_for(upstream.send('{"type":"session.close"}'), 1)
+    except WebSocketDisconnect:
+        return
+    except Exception as exc:
+        logger.warning("S2S call failed (%s)", type(exc).__name__)
+        message = str(exc) if isinstance(exc, CallError) else "实时语音连接失败，请检查豆包语音密钥、权限及网络。"
+        with suppress(WebSocketDisconnect, RuntimeError, OSError):
+            await browser.send_json({"type": "error", "message": message})
+    finally:
+        with suppress(WebSocketDisconnect, RuntimeError, OSError):
+            await browser.close()

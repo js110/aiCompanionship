@@ -1,6 +1,7 @@
 # Core server. Python 3.11–3.12 and FFmpeg.
 fastapi>=0.115,<1
 uvicorn[standard]>=0.30,<1
+websockets>=14,<18
 pydantic>=2.8,<3
 pydantic-settings>=2.4,<3
 python-dotenv>=1,<2
