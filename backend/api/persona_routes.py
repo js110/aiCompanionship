@@ -6,6 +6,7 @@ from fastapi import APIRouter, HTTPException
 from models.schemas import (
     ActivePersonaResponse,
     NoteRequest,
+    GrowthPreview,
     PersonaCreateRequest,
     PersonaDistillRequest,
     PersonaHistoryResponse,
@@ -16,7 +17,8 @@ from models.schemas import (
 )
 from services.dialects import DIALECTS
 from services.memory_service import MemoryService
-from services.persona_service import PersonaService
+from services.persona_service import PersonaService, StaleProfile
+from services.personality import suggest_style, GrowthError
 from services.voice_service import purge_conversation_audio
 
 logger = logging.getLogger(__name__)
@@ -49,7 +51,10 @@ async def list_personas():
 @router.post("", response_model=PersonaSkill)
 async def create_persona(request: PersonaCreateRequest):
     """创建人格技能"""
-    persona = get_persona_service().create_persona(request)
+    try:
+        persona = get_persona_service().create_persona(request)
+    except OSError:
+        raise HTTPException(503, "保存失败，请检查后端存储空间和写入权限。") from None
     logger.info(f"创建人格: {persona.name}")
     return persona
 
@@ -60,18 +65,36 @@ async def get_active_persona():
     return ActivePersonaResponse(persona=get_persona_service().get_active_persona())
 
 
+@router.post("/growth/preview")
+async def preview_growth(request: GrowthPreview):
+    """Read only the requested session. Do not write anything before approval."""
+    service = get_persona_service()
+    persona = service.get_persona(request.persona_id) if request.persona_id else None
+    if request.persona_id is not None and not persona:
+        raise HTTPException(404, "伴侣不存在")
+    recent = []
+    if request.conversation_id:
+        if not persona or not memory_service:
+            raise HTTPException(422, "请先选择伴侣。")
+        recent = list(reversed(memory_service.get_conversation_history(
+            request.conversation_id, limit=12, persona_id=persona.id
+        )))
+    current = persona.growth[-1].text if persona and persona.growth else ""
+    try:
+        style = await suggest_style(current, request.feedback.strip(), request.examples.strip(), recent)
+    except GrowthError as e:
+        raise HTTPException(503, str(e)) from None
+    if persona and service.get_persona(persona.id) != persona:
+        raise HTTPException(409, "伴侣设定已更改，请重新生成建议。")
+    return {"style": style, "message_count": len(recent), "engine": "langmem/prompt_memory"}
+
+
 @router.post("/distill", response_model=PersonaSkill)
 async def distill_persona(request: PersonaDistillRequest):
-    """从文本材料蒸馏人格技能"""
     try:
-        persona = await get_persona_service().distill_persona(
-            source_text=request.source_text,
-            persona_name=request.persona_name,
-        )
-        return persona
-    except Exception as e:
-        logger.error(f"人格蒸馏失败: {e}")
-        raise HTTPException(status_code=500, detail=f"人格蒸馏失败: {str(e)}")
+        return await get_persona_service().distill_persona(request.source_text, request.persona_name)
+    except GrowthError as e:
+        raise HTTPException(503, str(e)) from None
 
 
 @router.post("/{persona_id}/activate", response_model=ActivePersonaResponse)
@@ -99,16 +122,15 @@ async def evaluate_persona(persona_id: str):
 
 @router.post("/{persona_id}/optimize", response_model=PersonaSkill)
 async def optimize_persona(persona_id: str, request: PersonaOptimizeRequest):
-    """基于用户反馈优化人格参数（自动升版本）"""
+    """兼容旧客户端，按反馈生成并直接应用说话习惯"""
     try:
         return await get_persona_service().optimize_persona(persona_id, request.feedback)
     except ValueError as e:
         raise HTTPException(status_code=404, detail=str(e))
-    except RuntimeError as e:
-        raise HTTPException(status_code=503, detail=str(e))
-    except Exception as e:
-        logger.error(f"人格优化失败: {e}")
-        raise HTTPException(status_code=500, detail=f"人格优化失败: {e}")
+    except GrowthError as e:
+        raise HTTPException(503, str(e)) from None
+    except StaleProfile as e:
+        raise HTTPException(409, str(e)) from None
 
 
 @router.get("/{persona_id}/history", response_model=PersonaHistoryResponse)
@@ -186,7 +208,14 @@ async def get_persona(persona_id: str):
 
 @router.put("/{persona_id}")
 async def update_persona(persona_id: str, request: PersonaUpdateRequest):
-    persona = get_persona_service().update_persona(persona_id, request)
+    try:
+        persona = get_persona_service().update_persona(persona_id, request)
+    except StaleProfile as e:
+        raise HTTPException(409, str(e)) from None
+    except OSError:
+        raise HTTPException(503, "保存失败，原设定已保留。请检查后端存储空间和写入权限。") from None
+    except ValueError:
+        raise HTTPException(422, "请检查伴侣设定和要保存的说话习惯。") from None
     if persona is None:
         raise HTTPException(status_code=404, detail=f"人格不存在: {persona_id}")
     return persona

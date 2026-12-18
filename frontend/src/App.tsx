@@ -173,7 +173,7 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
           <div className="min-w-0"><h2>{titles[panel]}</h2>{panel !== 'create' && panel !== 'call' && <p className="sub truncate">{profile.name} · AI 模拟 · {dialect}</p>}</div>
           <button className="icon" aria-label="关闭面板" onClick={() => setPanel(undefined)}><X/></button>
         </div>
-        {(panel === 'create' || panel === 'profile') && <ReplyStyle profile={profile} dialects={dialects}
+        {(panel === 'create' || panel === 'profile') && <ReplyStyle session={session} profile={profile} dialects={dialects}
           creating={panel === 'create'} onSave={saved} onDelete={refresh}/>}
         {panel === 'notes' && <MemorySettings profile={profile} session={session} draft={draft} update={update} cleared={reset}
           discuss={text => { setPanel(undefined); setStory({ text }) }}/>}

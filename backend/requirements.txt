@@ -17,3 +17,8 @@ requests>=2.32
 # Local speech: torch, torchaudio, voxcpm==2.0.3
 # Semantic recall: chromadb, sentence-transformers
 # Experimental LiveKit worker: livekit, livekit-agents
+
+# LangMem prompt_memory for on-demand personality updates. Imported lazily.
+langmem==0.0.30
+# langmem.utils imports orjson even when langsmith uses a different JSON backend.
+orjson>=3.10,<4

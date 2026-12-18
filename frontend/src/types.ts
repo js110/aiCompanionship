@@ -99,7 +99,22 @@ export interface Note {
   updated: string
 }
 
+export interface GrowthChange {
+  action: 'apply' | 'undo' | 'clear'
+  text?: string
+  expected_updated_at: string
+}
+
+export interface CloneResult {
+  speaker_id: string
+  status: number
+  ready: boolean
+  remaining: number | null
+  demo_url: string | null
+}
+
 export interface PersonaSkill extends CompanionSettings {
+  growth: { text: string; at: string }[]
   id: string
   name: string
   description: string
@@ -116,6 +131,7 @@ export interface PersonaSkill extends CompanionSettings {
 }
 
 export interface PersonaCreateRequest extends Partial<CompanionSettings> {
+  initial_style?: string
   name: string
   description?: string
   system_prompt?: string
@@ -125,6 +141,7 @@ export interface PersonaCreateRequest extends Partial<CompanionSettings> {
 }
 
 export interface PersonaUpdateRequest extends Partial<CompanionSettings> {
+  growth_change?: GrowthChange
   name?: string
   description?: string
   system_prompt?: string

@@ -35,10 +35,11 @@ test -f .env || cp .env.example .env
 
 | 需要的功能 | 配置 |
 | --- | --- |
-| 文字聊天、性格提取、评估与调优 | 填入 `DEEPSEEK_API_KEY`，默认 `DEEPSEEK_MODEL=deepseek-flash` |
+| 文字聊天、性格成长与评估 | 填入 `DEEPSEEK_API_KEY`，默认 `DEEPSEEK_MODEL=deepseek-flash`。性格成长还要求模型支持 JSON 输出（`response_format=json_object`） |
 | 兼容的本地聊天服务 | 将 `DEEPSEEK_API_BASE_URL` 指向服务的 API 根路径，配置该服务的模型名和非空密钥。程序追加 `/chat/completions` |
 | 看图聊天 | 对话模型还需支持图像输入 |
 | 实时语音通话（S2S） | 只需 `DOUBAO_API_KEY`，使用火山引擎豆包语音的 Seeduplex 全双工服务 |
+| 注册或查询通话复刻音色 | 同一项目的 `DOUBAO_API_KEY`、声音复刻 3.0 权限与已有音色 ID |
 | 文字朗读默认音色、兼容转写 API | 填入 `MIMO_API_KEY` |
 | 本地生成声、参考音色 | 安装下方 VoxCPM2 依赖。文字输入转本地语音无需 MiMo |
 | 无密钥 | 仍可建立、编辑伴侣和记忆，导入本机录音。聊天需配置模型 |
@@ -64,7 +65,7 @@ npm run dev
 ## 实时语音通话
 
 1. 在 [豆包语音控制台](https://console.volcengine.com/speech/new/setting/apikeys?projectName=default) 开通实时语音 3.0 全双工服务并取得语音服务 API Key。将 `DOUBAO_API_KEY=你的密钥` 写入后端 `backend/.env`，安装更新的 Python 依赖并重启后端。无需为通话配置 DeepSeek、MiMo 或本地 GPU。
-2. 打开 **声音与方言**，选择方言和 **实时通话音色**。默认使用团子，也可选择小天、云舟或填入本人或已获授权的豆包 3.0 复刻音色 ID。每位伴侣分别保存。下方的试听只用于文字朗读。通话不会上传本地 VoxCPM2 样本，其他供应商的音色 ID 不能通用。
+2. 打开 **声音与方言**，选择方言和 **实时通话音色**。默认使用团子，也可选择小天、云舟或填入本人或已获授权的豆包 3.0 复刻音色 ID。每位伴侣分别保存。“试听朗读”只用于文字朗读，复刻音色的试听在查询结果中。通话不会上传本地 VoxCPM2 样本，其他供应商的音色 ID 不能通用。
 3. 在通话面板点 **开始通话** 并授权麦克风。建议佩戴耳机。首次连接失败时检查后端 `/health` 的 `s2s_configured`、语音服务开通情况、音色权限和额度。这个字段只反映是否配置密钥。服务不可用时会提示错误，不自动切换供应商。
 4. 网页和后端跨域或使用自定义端口时，在 `CORS_ORIGINS` 里加入网页的完整来源（如 `http://127.0.0.1:3000`，多个来源用逗号分隔）。反向代理需允许 `/ws/s2s` 的 WebSocket Upgrade 并保留 Origin。Vite 和仓库的 Nginx 已代理 `/ws`。请保持单人本机使用。
 
@@ -72,8 +73,16 @@ npm run dev
 
 浏览器使用 AudioWorklet 连续采集音频，每 20 ms 发送一帧 16 kHz 单声道 PCM16。后端用服务端密钥建立一条 [Seeduplex 实时连接](https://docs.volcengine.com/docs/doubao-voice/end-to-end-real-time-voice-full-duplex-version?lang=zh)，模型直接接收音频并返回 24 kHz PCM16。通话不调用独立 STT、文字对话或 TTS。通话计时从服务就绪开始。波形显示本机麦克风或正在播放的回复音量。隐藏字幕只影响屏幕显示，完整轮次仍会保留文字。“语音结束至首包”统计从收到发言结束事件到收到首个回复音频包，不含用户停顿和设备播放时间。
 
-- **发往服务商的数据** 包括通话音频，以及接通时当前伴侣的角色设定、方言、最近最多 12 条聊天消息和至多 9 条记忆。通话期间由同一个模型会话维护上下文。静音会停发麦克风帧并通知服务商，挂断或关闭面板会释放麦克风。静音期间连接仍然存在，服务商可能继续计费。
+- **发往服务商的数据** 包括通话音频，以及接通时当前伴侣的角色设定、方言、已应用的最新说话习惯、最近最多 12 条聊天消息和至多 9 条记忆。通话期间由同一个模型会话维护上下文。静音会停发麦克风帧并通知服务商，挂断或关闭面板会释放麦克风。静音期间连接仍然存在，服务商可能继续计费。
 - **写入本地的数据** 仅含模型返回的完整双方字幕和由用户字幕提取的记忆。音频直接在浏览器排队播放，不生成本地通话录音。开口打断会清空旧音频，手动打断也会尝试取消未生成完的回复。缺少完整字幕、播放未确认或中途挂断的轮次跳过保存。转写有误时可以在记忆册中修正。
+
+### 用授权录音复刻通话音色
+
+1. 在 **声音与方言 → 实时通话音色** 选择 **已授权的豆包复刻音色**，填写控制台已有的 3.0 音色 ID，先点 **查询状态**。已有可用音色可直接保存，无需再次上传。应用不会购买槽位或创建自定义后付费 ID。
+2. 要重新训练，点 **用录音复刻**，选择 10–60 秒、最大 10 MB 的清晰中文单人录音。本机试听后确认使用授权和训练影响，再点 **上传并训练此音色**。训练可能产生费用、消耗次数并覆盖所有使用同一 ID 的伴侣的声音。后端检查时长和音量，转换为 24 kHz 单声道 WAV 后提交给豆包，不保存这份训练样本。
+3. 超时或尚未就绪时先查询状态，避免重复训练。如果服务返回受支持的试听地址，可以在结果区试听，链接约一小时后失效。点 **保存并使用** 后在下次通话中使用。首次使用后付费音色可能产生槽位费，切换音色或删除本地伴侣不会删除云端音色。
+
+参见火山引擎的 [3.0 音色注册](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-cloning-register?lang=zh) 和 [音色查询](https://docs.volcengine.com/docs/doubao-voice/seed-tts-3-0-voice-query?lang=zh)。通话权限与复刻权限需分别确认，实际效果请用目标方言试听和通话验证。
 
 ## 本地音色
 
@@ -95,8 +104,17 @@ python -c "import torch; print('CUDA', torch.cuda.is_available())"
 
 ## 性格和记忆怎样变化
 
-- 创建时可粘贴已获许可、去除隐私的说话示例。配置了对话模型后会把最多 8,000 字示例发给模型分析。模型不可用时按句长和措辞估算。可手动调整五项性格参数，或用文字反馈更新设定。
-- 自动记忆根据明确的第一人称偏好、“记住…”及部分风格反馈提取。仅从用户原话提取，规则会漏记或误判。说话习惯在后续对话中影响回答，删除对应记忆可以撤销长期影响。个性变化来自设定与上下文，不会训练基础模型。
+### 让伴侣从反馈和示例学习
+
+1. 打开 **性格与设定 → 性格成长**，输入“我说工作很累的时候，先听我说完，不要急着给建议”，或粘贴经授权、去除隐私的目标说话者示例。新建伴侣也可以先生成建议。
+2. 点 **生成性格建议**。当前已学习的说话习惯、反馈（最多 2,000 字）与示例（最多 8,000 字）会发给配置的对话模型。默认不附带聊天。勾选后才附带这位伴侣当前会话最近最多 12 条消息（含已保存的通话字幕，每条最多 600 字）。不会额外读取记忆册。
+3. 检查或编辑建议，点 **应用并保存**。新习惯用于后续文字对话和新接通的实时通话。预览和放弃建议不会修改设定。**查看上个版本或重置** 可撤回上次学习或清除学习记录。每位伴侣在 `data/personas.json` 中最多保留 8 个版本，学习记录不保存原始示例和反馈。
+
+直接调用 [LangChain LangMem 的 prompt_memory 优化器](https://langchain-ai.github.io/langmem/guides/optimize_memory_prompt/) 从示例和反馈更新交流习惯。升级时重新安装 `backend/requirements.txt`，无需单独的 LangMem 密钥。模型不可用或输出校验失败时保留原设定。参考 [Letta 的分块记忆设计](https://docs.letta.com/v1-sdk/memory/memory-blocks) 分开维护基础角色、已学会的交流习惯和用户记忆。没有调用 Letta 服务。优化器不改身份、陪伴方式、五项手动参数或模型权重。应用层只将当前版本作为参考资料提供给对话模型。
+
+### 聊天记忆
+
+- 自动记忆根据明确的第一人称偏好、“记住…”及部分风格反馈提取。仅从用户原话提取，规则会漏记或误判。说话习惯在后续对话中影响回答，删除对应记忆可以停止引用这条记录。已应用的性格学习与聊天记忆单独管理。个性变化来自设定与上下文，不会训练基础模型。
 - 文字聊天每轮参考同一会话最多 12 条近期消息，跨会话按关键词与时间检索最多 6 条个人信息或往事、3 条说话习惯。记忆内容可随对话发给配置的模型。选装 `chromadb` 与 `sentence-transformers` 并设置 `VECTOR_MEMORY=true` 后可额外检索同一会话的语义相关消息。
 - **新对话** 会换一个会话，保留长期记忆。刷新默认恢复这位伴侣最近一次会话的 20 条消息。**关闭自动记忆** 仅停止自动提取。**删除单条记忆** 保留聊天原文。需要彻底移除当前伴侣的会话内容时，选择 **清空全部聊天和记忆**，性格设定和音色库另行管理。
 - 旧版人格文件会补充默认设置。旧 Chroma 集合没有可靠的伴侣归属，因此保留旧数据但不自动参与新会话检索，升级前请备份。
@@ -111,11 +129,15 @@ python -c "import torch; print('CUDA', torch.cuda.is_available())"
 | --- | --- |
 | `GET /api/persona/dialects` | 方言列表及试听文本 |
 | `POST /api/persona`、`PUT /api/persona/{id}` | 设置 `mode`、`dialect`、朗读 `voice_id`、通话 `call_voice`（`tuanzi`、`xiaotian`、`yunzhou` 或 `clone:音色ID`）、`auto_memory` 等字段 |
+| `POST /api/persona/growth/preview` | 提交 `feedback`、`examples`，可选 `persona_id`。仅在提供 `conversation_id` 时读取指定会话。返回 `style` 和 `message_count`，不写入 |
+| `PUT /api/persona/{id}` | `growth_change` 包含 `action`（`apply`、`undo` 或 `clear`）和上次读取的 `expected_updated_at`，应用时另传 `text`。版本冲突返回 409。新建伴侣可传 `initial_style` |
 | `GET /api/persona/{id}/notes`、`POST /api/persona/{id}/notes` | 读取或添加 `fact`、`story`、`style` 记忆 |
 | `PUT /api/persona/{id}/notes/{note_id}`、`DELETE /api/persona/{id}/notes/{note_id}` | 修改或删除单条记忆 |
 | `DELETE /api/persona/{id}/memory` | 清空该伴侣的聊天、长期记忆和关联聊天音频 |
 | `WS /ws/s2s?persona_id=…&conversation_id=…` | 等待 `ready`，双向二进制音频帧，JSON 控制、字幕与播放确认 |
 | `POST /api/conversation`、`POST /stream/conversation/sse` | 发送 `persona_id`、`conversation_id`、`message` 及可选的 `voice_input` |
+| `POST /api/voice-clone/doubao/status` | 使用 `speaker_id` 查询 3.0 可用状态、剩余次数和试听地址 |
+| `POST /api/voice-clone/doubao/register` | 提交已有 `speaker_id`、Base64 格式的 `audio_data`、`authorized: true` 和 `confirm_training: true`，触发云端训练 |
 | `POST /api/voice-clone/voxcpm` | 传 `voice_name`、Base64 格式的 `audio_data`、`authorized: true` 和可选 `transcript` |
 | `POST /api/tts` | 提交 `text`、`dialect` 和 `voice_id` 试听 |
 

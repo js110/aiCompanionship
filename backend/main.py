@@ -29,6 +29,7 @@ from api.system_routes import router as system_router
 from api.vision_routes import configure_vision_service
 from api.vision_routes import router as vision_router
 from api.voxcpm_routes import router as voxcpm_router
+from api.doubao_routes import router as doubao_router
 from config import settings
 from models.schemas import (
     ConversationRequest,
@@ -79,6 +80,7 @@ app.mount("/audio", StaticFiles(directory="./audio_cache"), name="audio")
 app.include_router(streaming_router)
 app.include_router(persona_router)
 app.include_router(voxcpm_router)
+app.include_router(doubao_router)
 app.include_router(system_router)
 app.include_router(vision_router)
 

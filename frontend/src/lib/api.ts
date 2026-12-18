@@ -10,7 +10,7 @@ import type {
   PersonaCreateRequest,
   PersonaUpdateRequest,
   PersonaEvaluation,
-  Note, Clone, Dialect,
+  Note, Clone, CloneResult, Dialect,
 } from '../types'
 
 interface RawMemoriesResponse {
@@ -46,7 +46,31 @@ export function failure(e: unknown) {
   return '暂时无法完成，请检查后端连接后重试'
 }
 
+function encodedAudio(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
 export const api = {
+  async checkDoubao(speaker_id: string): Promise<CloneResult> {
+    return (await client.post('/api/voice-clone/doubao/status', { speaker_id })).data
+  },
+
+  async registerDoubao(speaker_id: string, file: File, authorized: boolean, confirm_training: boolean): Promise<CloneResult> {
+    return (await client.post('/api/voice-clone/doubao/register', {
+      speaker_id, audio_data: await encodedAudio(file), authorized, confirm_training,
+    })).data
+  },
+
+  async previewGrowth(request: { persona_id?: string; conversation_id?: string; examples: string; feedback: string }):
+    Promise<{ style: string; message_count: number; engine: string }> {
+    return (await client.post('/api/persona/growth/preview', request)).data
+  },
+
   async dialects(): Promise<Dialect[]> {
     return (await client.get('/api/persona/dialects')).data
   },
@@ -60,12 +84,7 @@ export const api = {
   },
 
   async addVoice(file: File, name: string, transcript: string, authorized: boolean): Promise<{ voice_id: string }> {
-    const audio = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result).split(',')[1])
-      reader.onerror = reject
-      reader.readAsDataURL(file)
-    })
+    const audio = await encodedAudio(file)
     return (await client.post('/api/voice-clone/voxcpm', {
       audio_data: audio, voice_name: name, transcript, authorized,
     })).data

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
 import { Play, Trash2 } from 'lucide-react'
+import CloneSetup from './CloneSetup'
 import { callVoices } from '../lib/callVoices'
 import { api, audioSrc, failure } from '../lib/api'
 import type { Clone, Dialect, PersonaSkill } from '../types'
@@ -14,6 +15,10 @@ interface Props {
 export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: Props) {
   const [callVoice, setCallVoice] = useState(profile.call_voice.split(':')[0])
   const [clone, setClone] = useState(profile.call_voice.split(':')[1] ?? '')
+  const [blocked, setBlocked] = useState(false)
+  const [cloudBusy, setCloudBusy] = useState(false)
+  const validId = /^[a-zA-Z0-9_-]{1,128}$/.test(clone) && clone !== 'custom_speaker_id'
+    && !/^[a-f0-9]{8}(-[a-f0-9]{4}){3}-[a-f0-9]{12}$/i.test(clone)
   const [voice, setVoice] = useState(profile.voice_id ?? '')
   const [dialect, setDialect] = useState(profile.dialect)
   const [voices, setVoices] = useState<Clone[]>([])
@@ -40,19 +45,19 @@ export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: 
     try { await action() } catch (e) { setNotice(failure(e)) } finally { setBusy(false) }
   }
 
-  return <fieldset className="settings" disabled={busy}>
+  return <fieldset className="settings" disabled={busy || cloudBusy}>
     <label>聊天、通话和朗读方言<select value={dialect} onChange={e => { setDialect(e.target.value); audio.current?.pause() }}>
       {dialects.map(d => <option value={d.id} key={d.id}>{d.name}</option>)}
     </select></label>
     <div>
-      <label>实时通话音色<select value={callVoice} onChange={e => setCallVoice(e.target.value)}>
+      <label>实时通话音色<select value={callVoice} onChange={e => { setCallVoice(e.target.value); setBlocked(false) }}>
         {Object.entries(callVoices).map(([id, label]) => <option value={id} key={id}>{label}</option>)}
         <option value="clone">已授权的豆包复刻音色</option>
       </select></label>
-      {callVoice === 'clone' && <label className="mt-3">豆包 3.0 复刻音色 ID
-        <input value={clone} maxLength={128} placeholder="请填写音色 ID，切勿填写密钥" onChange={e => setClone(e.target.value.trim())}/>
-      </label>}
-      <p className="hint">通话使用豆包实时语音。仅使用本人或已获授权的音色，本地参考录音不会上传。</p>
+      {callVoice === 'clone' ? <>
+        <CloneSetup id={clone} valid={validId} onId={setClone} onBusy={setCloudBusy} blockSave={setBlocked}/>
+        {clone && !validId && <p role="alert" className="notice">请填写控制台的音色 ID，不能填写 API 密钥。</p>}
+      </> : <p className="hint">实时通话使用豆包语音。下方的本地参考录音不会上传给豆包。</p>}
     </div>
     <label>文字朗读音色<select value={voice} onChange={e => { setVoice(e.target.value); audio.current?.pause() }}>
       <option value="">MiMo · 云端默认声</option>
@@ -73,7 +78,7 @@ export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: 
             await audio.current.play()
           }
         })}><Play size={14}/>试听朗读</button>
-        <button className="primary ml-auto" disabled={callVoice === 'clone' && !/^[a-zA-Z0-9_-]{1,128}$/.test(clone)} onClick={() => void run(async () =>
+        <button className="primary ml-auto" disabled={callVoice === 'clone' && (!validId || blocked)} onClick={() => void run(async () =>
           onSave(await api.updatePersona(profile.id, {
             dialect, voice_id: voice || null, call_voice: callVoice === 'clone' ? 'clone:' + clone : callVoice,
           }))

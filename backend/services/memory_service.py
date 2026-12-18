@@ -138,6 +138,9 @@ class MemoryService:
                         signals.setdefault(key, hint)
         if signals:
             system += "\n按最近明确的交流偏好微调风格：" + "。".join(signals.values()) + "。"
+        if persona.growth:
+            # Only the current, approved block. No examples or previous versions.
+            notes.append({"kind": "learned_style", "text": persona.growth[-1].text})
         return system, notes, list(reversed(recent))
 
     def build_messages(self, persona: PersonaSkill, system: str, conversation_id: str, query: str):

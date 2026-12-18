@@ -336,3 +336,19 @@ dialog::backdrop,.scrim { background: #142a2440; backdrop-filter: blur(2px); }
   .rail-actions { padding-top: 0; }
   .rail-actions button { padding-block: 5px; }
 }
+
+.profile-tabs { margin: 0; }
+.growth,.clone-setup { display: grid; gap: 17px; grid-template-columns: minmax(0, 1fr); }
+.growth .well .row:first-child { margin: 0; color: var(--pine); }
+.growth .style-sample { font-size: 14px; line-height: 1.85; white-space: pre-wrap; margin-top: 10px; }
+.growth .well { overflow-wrap: anywhere; }
+.growth details { margin-top: 10px; }
+.growth summary { color: var(--muted); }
+.learn-link { color: var(--pine); text-align: left; font-size: 13px; }
+.learn-link:hover { text-decoration: underline; }
+.clone-setup { margin-top: 14px; }
+.clone-actions { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.clone-setup .check { align-items: flex-start; font-size: 13px; line-height: 1.8; }
+.clone-setup .check input { margin-top: 4px; }
+.clone-setup .hint + audio { display: block; }
+.clone-setup h3 svg { display: inline-block; margin-right: 6px; color: var(--pine); }
