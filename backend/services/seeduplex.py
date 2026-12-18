@@ -27,6 +27,7 @@ VOICES = {
 }
 TRANSCRIPTION = "conversation.item.input_audio_transcription."
 FRAME_BYTES = 640  # 20 ms, 16 kHz, mono PCM16LE
+MAX_PENDING_PLAYBACK = 8  # Bound retained transcripts even if a client stops acknowledging.
 
 
 def session_create(personas: PersonaService, memory: MemoryService, profile: PersonaSkill, session: str):
@@ -113,6 +114,12 @@ class Exchange:
     cancelled: bool = False
     saved: bool = False
 
+    def complete(self) -> bool:
+        return (
+            not self.cancelled and not self.saved and self.audio and self.ended
+            and self.final_user and self.final_reply and bool(self.user.strip() and self.reply.strip())
+        )
+
 
 class Call:
     def __init__(self, browser, upstream, profile, session, memory):
@@ -122,6 +129,7 @@ class Call:
         self.session = session
         self.memory = memory
         self.turn = Exchange(0)
+        self.pending_playback: dict[int, Exchange] = {}
         self.old_ids = deque(maxlen=64)
         self.muted = False
         self.completed = asyncio.Queue(maxsize=8)
@@ -129,25 +137,32 @@ class Call:
     async def emit(self, kind, **data):
         await self.browser.send_json({"type": kind, "turn": self.turn.number, **data})
 
-    def commit(self, turn):
+    async def commit(self, turn):
         # A provider can finish generating while seconds of audio remain queued.
         # Save only after this exact turn has actually finished playing.
-        if turn.saved or turn.cancelled or not (turn.ended and turn.audio and turn.played):
-            return
-        if not (turn.final_user and turn.final_reply and turn.user.strip() and turn.reply.strip()):
+        if not turn.played or not turn.complete():
             return
         turn.saved = True
-        self.completed.put_nowait((turn.number, turn.user.strip(), turn.reply.strip()))
+        # A burst of delayed receipts can fill the writer queue. Apply backpressure
+        # instead of aborting the call with QueueFull.
+        await self.completed.put((turn.number, turn.user.strip(), turn.reply.strip()))
 
     async def persist(self):
         # Even with slow optional embeddings, don't pause the 20 ms microphone stream.
+        notify = True
         while True:
             number, user, reply = await self.completed.get()
             try:
                 await asyncio.to_thread(self.memory.finish_turn, self.profile, self.session, user, reply)
-                await self.browser.send_json({
-                    "type": "exchange", "turn": number, "user": user, "reply": reply,
-                })
+                if notify:
+                    try:
+                        await self.browser.send_json({
+                            "type": "exchange", "turn": number, "user": user, "reply": reply,
+                        })
+                    except (WebSocketDisconnect, OSError):
+                        # Hangup can race the UI notification. Keep draining
+                        # previously acknowledged turns even without a listener.
+                        notify = False
             finally:
                 self.completed.task_done()
 
@@ -175,12 +190,15 @@ class Call:
                 self.muted = kind == "mute"
                 await self.upstream.send(json.dumps({"type": f"input_audio_{kind}.commit"}))
             elif kind in ("played", "interrupt"):
-                turn = self.turn
-                if action.get("turn") != turn.number:
+                number = action.get("turn")
+                if type(number) is not int:
+                    continue
+                turn = self.turn if number == self.turn.number else self.pending_playback.pop(number, None)
+                if turn is None:
                     continue
                 if kind == "played" and turn.ended:
                     turn.played = True
-                    self.commit(turn)
+                    await self.commit(turn)
                 elif kind == "interrupt":
                     turn.cancelled = True
                     if not turn.ended:
@@ -198,6 +216,12 @@ class Call:
             if item and item in self.old_ids:
                 return
             if kind == TRANSCRIPTION + "started":
+                # Upstream speech may overtake the browser's played/interrupt
+                # message. Only keep turns missing that last playback decision.
+                if turn.complete() and not turn.played:
+                    if len(self.pending_playback) >= MAX_PENDING_PLAYBACK:
+                        self.pending_playback.pop(next(iter(self.pending_playback)))
+                    self.pending_playback[turn.number] = turn
                 for identifier in (turn.item_id, turn.response_id):
                     if identifier:
                         self.old_ids.append(identifier)
@@ -225,7 +249,7 @@ class Call:
             else:
                 return
             await self.emit("caption", text=turn.user, final=turn.final_user)
-            self.commit(turn)
+            await self.commit(turn)
             return
 
         response = event.get("response_id") or ""
@@ -251,7 +275,7 @@ class Call:
                 turn.final_reply = True
                 turn.reply = event.get("text") or turn.reply
             await self.emit("reply", text=turn.reply)
-            self.commit(turn)
+            await self.commit(turn)
         elif kind == "response.output_audio.delta" and not turn.ended:
             pcm = base64.b64decode(event["delta"], validate=True)
             if not pcm or len(pcm) % 2:

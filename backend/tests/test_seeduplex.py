@@ -197,6 +197,82 @@ class SeeduplexTests(IsolatedMemoryTest):
         self.assertEqual([m["content"] for m in self.history()], ["新回答", "新问题"])
         self.assertEqual(self.client.get(self.notes).json(), [])
 
+    def test_late_playback_ack_saves_the_right_exchange_once(self):
+        with self.call() as ws:
+            ws.receive_json()
+            # Both turns reach the server before the first browser ack arrives.
+            self.model.on_audio = answer() + answer("还有呢", "慢慢来。", "2")
+            ws.send_bytes(MIC)
+            self.receive_answer(ws)
+            self.receive_answer(ws, 2)
+            self.assertEqual(self.history(), [])
+            for number in (1, 1, 2, 1):
+                ws.send_json({"type": "played", "turn": number})
+            ws.send_json({"type": "stop"})
+            self.assertEqual(ws.receive_json(), {
+                "type": "exchange", "turn": 1, "user": "我喜欢喝热茶", "reply": "好呀。",
+            })
+            self.assertEqual(ws.receive_json(), {
+                "type": "exchange", "turn": 2, "user": "还有呢", "reply": "慢慢来。",
+            })
+            self.assertEqual(ws.receive()["type"], "websocket.close")
+        self.assertEqual([m["content"] for m in reversed(self.history())],
+                         ["我喜欢喝热茶", "好呀。", "还有呢", "慢慢来。"])
+        self.assertEqual([n["text"] for n in self.client.get(self.notes).json()], ["我喜欢喝热茶"])
+
+    def test_late_interrupt_discards_only_its_own_pending_exchange(self):
+        with self.call() as ws:
+            ws.receive_json()
+            self.model.on_audio = answer() + answer("第二句", "第二答", "2") + answer("第三句", "第三答", "3")
+            ws.send_bytes(MIC)
+            for number in (1, 2, 3):
+                self.receive_answer(ws, number)
+            ws.send_json({"type": "interrupt", "turn": 1})
+            for number in (1, 2, 3):
+                ws.send_json({"type": "played", "turn": number})
+            ws.send_json({"type": "stop"})
+            self.assertEqual(ws.receive_json()["turn"], 2)
+            self.assertEqual(ws.receive_json()["turn"], 3)
+            self.assertEqual(ws.receive()["type"], "websocket.close")
+        self.assertNotIn({"type": "response.cancel"}, self.model.sent)
+        self.assertEqual([m["content"] for m in reversed(self.history())],
+                         ["第二句", "第二答", "第三句", "第三答"])
+        self.assertEqual(self.client.get(self.notes).json(), [])
+
+    def test_bounded_playback_backlog_and_invalid_receipts(self):
+        last = seeduplex.MAX_PENDING_PLAYBACK + 2
+        with self.call() as ws:
+            ws.receive_json()
+            for number in range(1, last + 1):
+                self.model.on_audio = answer(str(number), "收到", str(number))
+                ws.send_bytes(MIC)
+                self.receive_answer(ws, number)
+            # The oldest receipt has expired. Malformed numbers must not
+            # consume a real receipt (e.g. Python treats 3.0 and 3 as equal).
+            for number in (None, [], 3.0, "3", last + 1, 1, *range(2, last + 1)):
+                ws.send_json({"type": "played", "turn": number})
+            ws.send_json({"type": "stop"})
+            for number in range(2, last + 1):
+                self.assertEqual(ws.receive_json(), {
+                    "type": "exchange", "turn": number, "user": str(number), "reply": "收到",
+                })
+            self.assertEqual(ws.receive()["type"], "websocket.close")
+
+    def test_disconnect_during_notification_drains_acknowledged_turns(self):
+        with self.call() as ws:
+            ws.receive_json()
+            self.model.on_audio = answer() + answer("下一句", "收到", "2") + answer("未确认", "跳过", "3")
+            ws.send_bytes(MIC)
+            for number in (1, 2, 3):
+                self.receive_answer(ws, number)
+            with patch.object(seeduplex.WebSocket, "send_json", side_effect=WebSocketDisconnect()):
+                ws.send_json({"type": "played", "turn": 1})
+                ws.send_json({"type": "played", "turn": 2})
+                ws.send_json({"type": "stop"})
+                self.assertEqual(ws.receive()["type"], "websocket.close")
+        self.assertEqual([m["content"] for m in reversed(self.history())],
+                         ["我喜欢喝热茶", "好呀。", "下一句", "收到"])
+
     def test_manual_interrupt_and_hangup_never_store_a_partial_reply(self):
         with self.call() as ws:
             ws.receive_json()

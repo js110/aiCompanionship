@@ -101,6 +101,9 @@ class VoiceCall {
               break
             }
             case 'speech':
+              // The model finished, but the queued tail is about to be cut off.
+              // Release the previous turn before switching to the new number.
+              if (this.completed && this.sources.size && !this.interrupted) this.send('interrupt')
               this.flush()
               this.turn = msg.turn
               this.interrupted = this.completed = false
