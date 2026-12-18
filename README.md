@@ -61,6 +61,8 @@ npm run dev
 3. 在通话面板点 **开始通话** 并授权麦克风。建议佩戴耳机。首次连接失败时检查后端 `/health` 的 `s2s_configured`、语音服务开通情况、音色权限和额度。这个字段只反映是否配置密钥。服务不可用时会提示错误，不自动切换供应商。
 4. 网页和后端跨域或使用自定义端口时，在 `CORS_ORIGINS` 里加入网页的完整来源（如 `http://127.0.0.1:3000`，多个来源用逗号分隔）。反向代理需允许 `/ws/s2s` 的 WebSocket Upgrade 并保留 Origin。Vite 和仓库的 Nginx 已代理 `/ws`。请保持单人本机使用。
 
+如出现 **403 / 45000030** 并提示 `volc.speech.dialog` 未授权，进入[豆包语音开通管理](https://console.volcengine.com/speech/new/setting/activate)，先确认左上角的项目与 API Key 所属项目一致，再检查实时语音 3.0（Seeduplex）的开通状态。不同项目的权限相互独立。仅变更服务权限后可以直接重新拨打，若更换后端密钥则需重启。
+
 浏览器使用 AudioWorklet 连续采集音频，每 20 ms 发送一帧 16 kHz 单声道 PCM16。后端用服务端密钥建立一条 [Seeduplex 实时连接](https://docs.volcengine.com/docs/doubao-voice/end-to-end-real-time-voice-full-duplex-version?lang=zh)，模型直接接收音频并返回 24 kHz PCM16。通话不调用独立 STT、文字对话或 TTS。面板时间从服务端判定发言结束的事件抵达浏览器算到首个回复音频包抵达，不含用户停顿和设备播放时间。
 
 - **发往服务商的数据** 包括通话音频，以及接通时当前伴侣的角色设定、方言、最近最多 12 条聊天消息和至多 9 条记忆。通话期间由同一个模型会话维护上下文。静音会停发麦克风帧并通知服务商，挂断或关闭面板会释放麦克风。静音期间连接仍然存在，服务商可能继续计费。

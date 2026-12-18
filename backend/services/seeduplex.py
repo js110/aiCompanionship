@@ -10,6 +10,7 @@ from dataclasses import dataclass
 
 from fastapi import WebSocket, WebSocketDisconnect
 from websockets.asyncio.client import connect
+from websockets.exceptions import InvalidStatus
 
 from config import settings
 from models.schemas import PersonaSkill
@@ -71,6 +72,31 @@ class CallError(Exception):
     """Only locally defined messages are safe to show in the browser."""
 
 
+def permission_error(payload) -> str | None:
+    # The speech gateway can reject an upgrade before a session exists.
+    # Never forward upstream response text, headers or IDs to the browser.
+    if not isinstance(payload, dict):
+        return
+    error = payload.get("error", payload)
+    if isinstance(error, dict) and str(error.get("code")) == "45000030":
+        return (
+            "豆包未授予实时语音权限（45000030）。请在豆包语音控制台切换到该密钥所属项目，"
+            "进入「开通管理」检查实时语音 3.0 全双工服务（volc.speech.dialog）。"
+        )
+
+
+def connection_error(exc):
+    if isinstance(exc, CallError):
+        return str(exc)
+    if isinstance(exc, InvalidStatus):
+        with suppress(ValueError, TypeError):
+            if reason := permission_error(json.loads(exc.response.body)):
+                return reason
+        if exc.response.status_code in (401, 403):
+            return "豆包拒绝连接，请检查语音 API Key 及其所属项目的服务权限。"
+    return "实时语音连接失败，请检查豆包语音密钥、权限及网络。"
+
+
 @dataclass
 class Exchange:
     number: int
@@ -78,6 +104,7 @@ class Exchange:
     response_id: str = ""
     user: str = ""
     reply: str = ""
+    discard_tail: bool = False
     final_user: bool = False
     final_reply: bool = False
     audio: bool = False
@@ -164,7 +191,7 @@ class Call:
     async def handle(self, event):
         kind = event["type"]
         if kind == "error":
-            raise CallError("豆包实时通话返回错误，请检查音色权限、额度及网络。")
+            raise CallError(permission_error(event) or "豆包实时通话返回错误，请检查音色权限、额度及网络。")
         turn = self.turn
         if kind.startswith(TRANSCRIPTION):
             item = event.get("item_id") or ""
@@ -174,7 +201,11 @@ class Call:
                 for identifier in (turn.item_id, turn.response_id):
                     if identifier:
                         self.old_ids.append(identifier)
-                self.turn = Exchange(turn.number + 1, item_id=item)
+                # Audio packets can lack response_id, even when the start/done
+                # events carry one. Don't play the tail of an interrupted turn.
+                self.turn = Exchange(
+                    turn.number + 1, item_id=item, discard_tail=turn.audio and not turn.ended
+                )
                 await self.emit("speech")
                 return
             if turn.cancelled or (turn.item_id and item and item != turn.item_id):
@@ -183,11 +214,14 @@ class Call:
                 turn.cancelled = True
                 await self.emit("interrupted")
                 return
+            if turn.final_user:
+                return
             if kind == TRANSCRIPTION + "delta":
-                turn.user += event.get("delta") or ""
+                # Seeduplex revises the full hypothesis, including punctuation.
+                turn.user = event.get("delta") or turn.user
             elif kind == TRANSCRIPTION + "completed":
                 turn.final_user = True
-                turn.user = event.get("transcript") or turn.user
+                turn.user = event.get("text") or event.get("transcript") or turn.user
             else:
                 return
             await self.emit("caption", text=turn.user, final=turn.final_user)
@@ -206,6 +240,10 @@ class Call:
             return
         if response:
             turn.response_id = response
+        if kind == "response.output_audio.started" or (response and kind == "response.output_audio.delta"):
+            turn.discard_tail = False
+        if turn.discard_tail and kind in ("response.output_audio.delta", "response.output_audio.done"):
+            return
         if kind in ("response.output_text.delta", "response.output_text.done"):
             if kind.endswith(".delta"):
                 turn.reply += event.get("delta") or ""
@@ -275,7 +313,7 @@ async def serve_call(browser: WebSocket, personas: PersonaService, memory: Memor
             await upstream.send(json.dumps(request, ensure_ascii=False))
             ack = json.loads(await asyncio.wait_for(upstream.recv(), timeout=10))
             if ack.get("type") != "session.created":
-                raise CallError("豆包未能创建会话，请检查实时语音服务、密钥和音色权限。")
+                raise CallError(permission_error(ack) or "豆包未能创建会话，请检查实时语音服务、密钥和音色权限。")
             try:
                 await browser.send_json({"type": "ready"})
                 await Call(browser, upstream, profile, session, memory).run()
@@ -286,7 +324,7 @@ async def serve_call(browser: WebSocket, personas: PersonaService, memory: Memor
         return
     except Exception as exc:
         logger.warning("S2S call failed (%s)", type(exc).__name__)
-        message = str(exc) if isinstance(exc, CallError) else "实时语音连接失败，请检查豆包语音密钥、权限及网络。"
+        message = connection_error(exc)
         with suppress(WebSocketDisconnect, RuntimeError, OSError):
             await browser.send_json({"type": "error", "message": message})
     finally:

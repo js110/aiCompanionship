@@ -8,6 +8,9 @@ from unittest.mock import patch
 
 from fastapi.testclient import TestClient
 from starlette.websockets import WebSocketDisconnect
+from websockets.datastructures import Headers
+from websockets.exceptions import InvalidStatus
+from websockets.http11 import Response
 
 import main
 from config import settings
@@ -140,6 +143,32 @@ class SeeduplexTests(IsolatedMemoryTest):
         self.assertTrue(self.model.closed)
         self.connect.assert_called_once()
 
+    def test_revised_hypotheses_and_final_text_from_live_protocol(self):
+        with self.call() as ws:
+            ws.receive_json()
+            prefix = seeduplex.TRANSCRIPTION
+            self.model.on_audio = [
+                {"type": prefix + "started", "item_id": "a", "round_id": "r"},
+                *[{"type": prefix + "delta", "item_id": "a", "delta": part}
+                  for part in ("我喜", "我喜欢", "我喜欢红茶")],
+                {"type": prefix + "completed", "item_id": "a", "text": "我喜欢绿茶。"},
+                {"type": "response.output_text.delta", "delta": "好", "response_id": "b"},
+                {"type": "response.output_audio.started", "response_id": "b"},
+                {"type": "response.output_text.done", "text": "好呀。", "response_id": "b"},
+                {"type": "response.output_audio.delta", "delta": base64.b64encode(SPEECH).decode()},
+                {"type": "response.output_audio.done", "response_id": "b"},
+            ]
+            ws.send_bytes(MIC)
+            self.assertEqual(ws.receive_json()["type"], "speech")
+            for text in ("我喜", "我喜欢", "我喜欢红茶", "我喜欢绿茶。", "好", "好呀。"):
+                self.assertEqual(ws.receive_json()["text"], text)
+            self.assertEqual(ws.receive_bytes(), SPEECH)
+            self.assertEqual(ws.receive_json()["type"], "audio_end")
+            ws.send_json({"type": "played", "turn": 1})
+            self.assertEqual(ws.receive_json()["user"], "我喜欢绿茶。")
+        self.assertEqual([m["content"] for m in self.history()], ["好呀。", "我喜欢绿茶。"])
+        self.assertEqual([n["text"] for n in self.client.get(self.notes).json()], ["我喜欢绿茶"])
+
     def test_audio_does_not_wait_for_transcription_or_text(self):
         with self.call() as ws:
             ws.receive_json()
@@ -156,7 +185,8 @@ class SeeduplexTests(IsolatedMemoryTest):
         with self.call() as ws:
             ws.receive_json()
             new = answer("新问题", "新回答", "2")
-            self.model.on_audio = answer()[:-1] + new[:1] + answer()[-2:] + new[1:]
+            stale = {"type": "response.output_audio.delta", "delta": "AQI="}
+            self.model.on_audio = answer()[:-1] + new[:1] + [stale] + answer()[-2:] + new[1:]
             ws.send_bytes(MIC)
             for _ in range(6):
                 ws.receive()
@@ -249,6 +279,29 @@ class SeeduplexTests(IsolatedMemoryTest):
             self.assertEqual(ws.receive_json()["type"], "exchange")
         self.assertEqual(len(self.history()), 2)
         self.assertEqual(self.client.get(self.notes).json(), [])
+
+    def test_resource_denial_during_upgrade_or_session_creation(self):
+        denial = {"type": "error", "error": {"code": "45000030", "message": "test-secret"}}
+        self.connect.side_effect = InvalidStatus(Response(403, "Forbidden", Headers(), json.dumps(denial).encode()))
+        with self.call() as ws:
+            result = ws.receive_json()
+            self.assertEqual(result["type"], "error")
+            self.assertIn("45000030", result["message"])
+            self.assertIn("开通管理", result["message"])
+            self.assertNotIn("test-secret", str(result))
+        self.connect.side_effect = self.provider
+        self.model.ack = denial
+        with self.call() as ws:
+            self.assertEqual(ws.receive_json(), result)
+        self.assertEqual(self.history(), [])
+
+    def test_non_json_handshake_errors_are_redacted(self):
+        self.connect.side_effect = InvalidStatus(Response(403, "Forbidden", Headers(), b"<html>test-secret</html>"))
+        with self.call() as ws:
+            message = ws.receive_json()["message"]
+            self.assertIn("拒绝连接", message)
+            self.assertNotIn("test-secret", message)
+            self.assertNotIn("45000030", message)
 
     def test_upstream_errors_are_redacted(self):
         self.model.ack = {"type": "error", "message": "test-secret"}
