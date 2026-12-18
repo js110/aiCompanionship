@@ -1,4 +1,6 @@
 import { useState } from 'react'
+import { PortraitPicker } from './Portrait'
+import { portraitFor, savePortrait } from '../lib/portrait'
 import { api, failure } from '../lib/api'
 import { modes, type Dialect, type PersonaSkill, type PersonaStyleParameters, type PersonaUpdateRequest } from '../types'
 
@@ -6,7 +8,7 @@ interface Props {
   profile: PersonaSkill
   creating: boolean
   dialects: Dialect[]
-  onSave: (p: PersonaSkill) => void
+  onSave: (p: PersonaSkill, warning?: string) => void
   onDelete: () => void
 }
 
@@ -15,6 +17,8 @@ const params: Record<keyof PersonaStyleParameters, string> = {
 }
 
 export default function ReplyStyle({ profile, creating, dialects, onSave, onDelete }: Props) {
+  const [portrait, setPortrait] = useState(() => creating ? '5' : portraitFor(profile.id))
+  const [reading, setReading] = useState(false)
   const [name, setName] = useState(creating ? '' : profile.name)
   const [mode, setMode] = useState<PersonaSkill['mode']>(creating ? 'companion' : profile.mode)
   const [dialect, setDialect] = useState(creating ? 'mandarin' : profile.dialect)
@@ -34,20 +38,26 @@ export default function ReplyStyle({ profile, creating, dialects, onSave, onDele
   }
 
   async function save() {
+    function commit(persona: PersonaSkill) {
+      try { savePortrait(persona.id, portrait) }
+      catch { return onSave(persona, '设定已保存，但浏览器空间不足，头像未保存。') }
+      onSave(persona)
+    }
     const patch: PersonaUpdateRequest = {
       name: name.trim(), description, mode, dialect, custom_instructions: instructions,
     }
-    if (!creating) return onSave(await api.updatePersona(profile.id, { ...patch, style_parameters: style }))
+    if (!creating) return commit(await api.updatePersona(profile.id, { ...patch, style_parameters: style }))
     if (samples.trim()) {
       if (samples.trim().length < 10) return setNotice('请至少提供 10 个字的说话示例。')
       const derived = await api.distillPersona(samples.trim(), name.trim())
-      onSave(await api.updatePersona(derived.id, patch))
+      commit(await api.updatePersona(derived.id, patch))
     } else {
-      onSave(await api.createPersona({ ...patch, name: name.trim(), style_parameters: style }))
+      commit(await api.createPersona({ ...patch, name: name.trim(), style_parameters: style }))
     }
   }
 
-  return <fieldset className="settings" disabled={busy}>
+  return <fieldset className="settings" disabled={busy || reading}>
+    <PortraitPicker value={portrait} onChange={setPortrait} onReading={setReading}/>
     <label>称呼<input value={name} onChange={e => setName(e.target.value)} placeholder="给伴侣起个名字" maxLength={100}/></label>
     <div><h3>陪伴方式</h3>
       <div className="switches">{(Object.keys(modes) as PersonaSkill['mode'][]).map(k =>
@@ -88,7 +98,12 @@ export default function ReplyStyle({ profile, creating, dialects, onSave, onDele
       </div>
     </details>}
     {!creating && !profile.is_builtin && <button className="danger" onClick={() => {
-      if (confirm('删除这位伴侣及其聊天和记忆？共享音色将保留。')) void work(async () => { await api.deletePersona(profile.id); onDelete() })
+      if (confirm('删除这位伴侣及其聊天和记忆？共享音色将保留。')) void work(async () => {
+        await api.deletePersona(profile.id)
+        savePortrait(profile.id)
+        localStorage.removeItem('companion.session.' + profile.id)
+        onDelete()
+      })
     }}>删除这位伴侣</button>}
     {notice && <p className="notice" role="status">{notice}</p>}
   </fieldset>

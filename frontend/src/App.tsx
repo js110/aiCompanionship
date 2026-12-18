@@ -82,6 +82,7 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
   const [ready, setReady] = useState(false)
   const [playing, setPlaying] = useState(false)
   const [voice, setVoice] = useState(false)
+  const [story, setStory] = useState<{ text: string }>()
   const [draft, setDraft] = useState('')
   const [notice, setNotice] = useState('')
   const audio = useRef<HTMLAudioElement>(null)
@@ -104,7 +105,10 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
   }, [reload])
 
   useEffect(() => {
-    if (panel) dialog.current?.showModal()
+    if (panel) {
+      dialog.current?.showModal()
+      dialog.current?.scrollTo(0, 0)
+    }
     else dialog.current?.close()
   }, [panel])
 
@@ -126,10 +130,10 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
     setPanel(p)
   }
 
-  function saved(p: PersonaSkill) {
+  function saved(p: PersonaSkill, warning?: string) {
     update(p)
     setPanel(undefined)
-    setNotice('已保存，下次回复将使用新设定。')
+    setNotice(warning || '已保存，下次回复将使用新设定。')
   }
 
   function append(role: Message['role'], content: string, audioUrl?: string) {
@@ -153,36 +157,37 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
   return <div className="companion">
     <Sidebar list={profiles} profile={profile} select={update} open={open} newSession={reset}
       mobile={showMenu} close={() => setShowMenu(false)} disabled={disabled}/>
-    <main className="chat-pane">
+    <main className={'chat-pane landscape' + (messages.length ? ' in-chat' : '')}>
       <Header profile={profile} dialect={dialect} openMenu={() => setShowMenu(true)} disabled={disabled}
         onCall={() => open('call')} onNotes={() => open('notes')} onSettings={() => open('profile')}/>
-      <ChatInterface profile={profile} messages={messages} busy={busy || !ready} notice={notice} dismiss={() => setNotice('')}
+      <ChatInterface profile={profile} story={story} messages={messages} busy={busy || !ready} notice={notice} dismiss={() => setNotice('')}
         onCall={() => open('call')} voice={voice} onVoice={() => { stop(); setVoice(!voice) }}
-        onSend={send} onPlay={play} playing={playing} stop={stop}
+        onSettings={() => open('profile')} onSend={send} onPlay={play} playing={playing} stop={stop}
         onSound={() => open('voice')} onNote={text => open('notes', text)} onImage={() => open('image')}/>
     </main>
     <audio ref={audio} onPlay={() => setPlaying(true)} onEnded={stop} onPause={() => setPlaying(false)}/>
-    <dialog ref={dialog} onCancel={() => setPanel(undefined)} aria-label={panel && titles[panel]}
+    <dialog className={panel === 'call' ? 'call-dialog landscape' : ''} ref={dialog} onCancel={() => setPanel(undefined)} aria-label={panel && titles[panel]}
       onClick={e => { if (e.target === e.currentTarget) setPanel(undefined) }}>
       {panel && <div className="drawer">
         <div className="panel-title">
-          <div className="min-w-0"><h2>{titles[panel]}</h2>{panel !== 'create' && <p className="sub truncate">{profile.name} · AI 模拟 · {dialect}</p>}</div>
+          <div className="min-w-0"><h2>{titles[panel]}</h2>{panel !== 'create' && panel !== 'call' && <p className="sub truncate">{profile.name} · AI 模拟 · {dialect}</p>}</div>
           <button className="icon" aria-label="关闭面板" onClick={() => setPanel(undefined)}><X/></button>
         </div>
         {(panel === 'create' || panel === 'profile') && <ReplyStyle profile={profile} dialects={dialects}
           creating={panel === 'create'} onSave={saved} onDelete={refresh}/>}
-        {panel === 'notes' && <MemorySettings profile={profile} session={session} draft={draft} update={update} cleared={reset}/>}
+        {panel === 'notes' && <MemorySettings profile={profile} session={session} draft={draft} update={update} cleared={reset}
+          discuss={text => { setPanel(undefined); setStory({ text }) }}/>}
         {panel === 'voice' && <VoiceSettings profile={profile} dialects={dialects} onSave={saved} onRefresh={refresh}/>}
         {panel === 'image' && <ImageChat conversationId={session} personaId={profile.id} onSent={reload} onBack={() => setPanel(undefined)}/>}
-        {panel === 'call' && <div className="settings">
-          <ContinuousVoiceChat conversationId={session} profile={profile} onSettings={() => open('voice')} onExchangeComplete={(user, reply) => {
+        {panel === 'call' && <>
+          <ContinuousVoiceChat dialect={dialect} conversationId={session} profile={profile} onSettings={() => open('voice')} onExchangeComplete={(user, reply) => {
             append('user', user); append('assistant', reply)
           }}/>
-          {import.meta.env.VITE_LIVEKIT_TOKEN && <details>
+          {import.meta.env.VITE_LIVEKIT_TOKEN && <details className="settings">
             <summary>LiveKit 实验室</summary>
             <Suspense fallback="正在连接…"><LiveKitVoiceChat livekitUrl={import.meta.env.VITE_LIVEKIT_URL || 'ws://localhost:7880'} token={import.meta.env.VITE_LIVEKIT_TOKEN}/></Suspense>
           </details>}
-        </div>}
+        </>}
       </div>}
     </dialog>
   </div>

@@ -235,6 +235,24 @@ class SeeduplexTests(IsolatedMemoryTest):
                 self.assertEqual(ws.receive_json()["type"], "error")
         self.assertEqual(self.history(), [])
 
+    def test_call_address_and_clone_dialect_on_next_session(self):
+        with self.call() as ws:
+            ws.receive_json()
+            self.model.on_audio = answer(user="以后请叫我小禾。")
+            ws.send_bytes(MIC)
+            self.receive_answer(ws)
+            ws.send_json({"type": "played", "turn": 1})
+            self.assertEqual(ws.receive_json()["type"], "exchange")
+            ws.send_json({"type": "stop"})
+            self.assertEqual(ws.receive()["type"], "websocket.close")
+        p = main.persona_service.get_persona(self.persona).model_copy(update={"dialect": "changsha"})
+        payload = seeduplex.session_create(main.persona_service, main.memory_service, p, "other")
+        self.assertNotIn("小禾", payload["session"]["instructions"])
+        self.assertIn("以后叫我小禾", payload["extension"]["dialog"]["dialog_context"][0]["text"])
+        self.assertEqual(payload["extension"]["tts"]["extra"], {
+            "explicit_dialect": "changsha", "model_id": "doubao-seed-tts-3.0",
+        })
+
     def test_default_voice_and_every_dialect(self):
         from services.dialects import DIALECTS
 

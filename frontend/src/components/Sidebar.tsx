@@ -1,5 +1,6 @@
-import { Plus, MessageSquarePlus, AudioLines, Settings2, BookHeart, X, Leaf, Coffee, Heart, Flower2, Sun, Star, Sprout } from 'lucide-react'
+import { Plus, MessageSquarePlus, AudioLines, Settings2, BookHeart, X } from 'lucide-react'
 import type { PersonaSkill } from '../types'
+import Portrait from './Portrait'
 import { modes } from '../types'
 
 export type Panel = 'create' | 'profile' | 'notes' | 'voice' | 'image' | 'call'
@@ -13,15 +14,6 @@ interface Props {
   mobile: boolean
   close: () => void
   disabled: boolean
-}
-
-export function Portrait({ profile }: { profile: PersonaSkill }) {
-  const glyphs: Record<string, typeof Leaf> = {
-    persona_default: Leaf, persona_friend: Heart, persona_advisor: Coffee,
-    persona_energetic: Sun, persona_calm: Flower2,
-  }
-  const Glyph = glyphs[profile.id] ?? (profile.mode === 'idol' ? Star : profile.mode === 'memorial' ? Flower2 : Sprout)
-  return <div className={'portrait ' + (profile.is_builtin ? profile.id : profile.mode)}><Glyph size={19}/></div>
 }
 
 export default function Sidebar({ list, profile, select, open, newSession, mobile, close, disabled }: Props) {
@@ -38,6 +30,7 @@ export default function Sidebar({ list, profile, select, open, newSession, mobil
         {list.map(p => <button key={p.id} aria-current={profile.id === p.id} disabled={disabled} onClick={() => select(p)}>
           <Portrait profile={p} />
           <span className="truncate">{p.name}<small className="truncate">{p.description || modes[p.mode]}</small></span>
+          {profile.id === p.id && <i className="current-dot" aria-hidden="true"/>}
         </button>)}
       </nav>
       <div className="rail-actions">

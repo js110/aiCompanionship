@@ -132,6 +132,26 @@ class CompanionTests(IsolatedMemoryTest):
         self.chat("你好", "again")
         self.assertNotIn("一两句话", self.latest)
 
+    def test_address_survives_style_changes_is_scoped_and_reversible(self):
+        self.chat("以后就叫我阿南吧。")
+        self.chat("以后叫我阿竹")
+        for text in ["以后温柔一点", "以后正式一点", "以后回复简短一点"]:
+            self.chat(text)
+        self.chat("在吗", "new")
+        self.assertIn("以后叫我阿竹", self.latest)
+        self.assertNotIn("阿南", self.latest)
+        self.assertNotIn("阿竹", self.model.calls[-1][0].content)
+        self.chat("你好", "other", persona="persona_friend")
+        self.assertNotIn("阿竹", self.latest)
+        notes = self.client.get(self.notes).json()
+        self.assertEqual(len(notes), 4)
+        address = next(n for n in notes if "阿竹" in n["text"])
+        self.client.delete(self.notes + "/" + address["id"])
+        self.chat("你好", "clean")
+        self.assertNotIn("阿竹", self.latest)
+        for text in ["以后叫我起床", "以后叫我什么", "以后叫我小风？", "不要记住以后叫我小风"]:
+            self.assertIsNone(extract_note(text))
+
     def test_edit_forget_and_disable_learning(self):
         profile = "/api/persona/" + self.profile
         self.client.put(profile, json={"auto_memory": False})

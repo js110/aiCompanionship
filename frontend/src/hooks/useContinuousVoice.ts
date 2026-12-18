@@ -15,6 +15,7 @@ interface CallState {
   error: string
   muted: boolean
   latency?: number
+  connectedAt?: number
 }
 
 const initial: CallState = { phase: 'idle', user: '', reply: '', error: '', muted: false }
@@ -32,6 +33,13 @@ class VoiceCall {
   private stream?: MediaStream
   private capture?: AudioWorkletNode
   private context?: AudioContext
+  private microphone?: AnalyserNode
+  private playback?: AnalyserNode
+
+  meter(speaking: boolean) {
+    return speaking ? this.playback : this.muted ? undefined : this.microphone
+  }
+
   private timer?: number
   private sources = new Set<AudioBufferSourceNode>()
   private cursor = 0
@@ -75,16 +83,23 @@ class VoiceCall {
           if (event.data instanceof ArrayBuffer) return this.play(event.data)
           const msg = JSON.parse(event.data)
           switch (msg.type) {
-            case 'ready':
+            case 'ready': {
               window.clearTimeout(this.timer)
               capture.port.onmessage = ({ data }) => {
                 if (this.muted || socket.readyState !== WebSocket.OPEN) return
                 if (socket.bufferedAmount > 32000) return this.stop('网络拥堵，请重新拨打。')
                 socket.send(data)
               }
-              context.createMediaStreamSource(stream).connect(capture).connect(context.destination)
-              this.update({ phase: 'listening' })
+              // Tap the microphone without routing its signal to the speakers.
+              this.microphone = context.createAnalyser()
+              this.playback = context.createAnalyser()
+              this.playback.connect(context.destination)
+              const mic = context.createMediaStreamSource(stream)
+              mic.connect(this.microphone)
+              mic.connect(capture).connect(context.destination)
+              this.update({ phase: 'listening', connectedAt: performance.now() })
               break
+            }
             case 'speech':
               this.flush()
               this.turn = msg.turn
@@ -139,7 +154,7 @@ class VoiceCall {
     for (let i = 0; i < floats.length; i++) floats[i] = samples.getInt16(2 * i, true) / 32768
     const node = ctx.createBufferSource()
     node.buffer = buffer
-    node.connect(ctx.destination)
+    node.connect(this.playback ?? ctx.destination)
     this.sources.add(node)
     node.onended = () => {
       node.disconnect()
@@ -194,11 +209,13 @@ class VoiceCall {
     this.flush()
     this.capture?.port.close()
     this.capture?.disconnect()
+    this.microphone?.disconnect()
+    this.playback?.disconnect()
     this.stream?.getTracks().forEach(track => track.stop())
     if (this.context) void this.context.close()
     this.send('stop')
     this.socket?.close()
-    this.update({ ...initial, latency: undefined, error })
+    this.update({ ...initial, latency: undefined, connectedAt: undefined, error })
   }
 }
 
@@ -225,6 +242,7 @@ export default function useContinuousVoice(options: Options) {
 
   return {
     ...state, start,
+    meter: current.current?.meter(state.phase === 'speaking'),
     stop: () => current.current?.stop(),
     interrupt: () => current.current?.interrupt(),
     toggleMute: () => current.current?.toggleMute(),

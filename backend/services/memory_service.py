@@ -8,7 +8,7 @@ from typing import Optional
 
 from config import settings
 from models.schemas import MemoryItem, Message, MessageRole, PersonaSkill
-from services.journal import Journal, extract_note
+from services.journal import Journal, extract_note, is_address
 
 logger = logging.getLogger(__name__)
 
@@ -130,7 +130,9 @@ class MemoryService:
         }
         signals = {}
         for note in notes:
-            if note["kind"] == "style" and not re.search("不|别|唔|少|避免", note["text"]):
+            if is_address(note):
+                signals["address"] = "尊重资料中用户指定的称呼，自然使用，避免每句都叫名字"
+            elif note["kind"] == "style" and not re.search("不|别|唔|少|避免", note["text"]):
                 for pattern, (key, hint) in preferences.items():
                     if re.search(pattern, note["text"]):
                         signals.setdefault(key, hint)
