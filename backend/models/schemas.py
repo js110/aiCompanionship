@@ -9,6 +9,7 @@ from services.dialects import Dialect
 VoiceID = Annotated[
     str, StringConstraints(pattern=r"^(voxcpm_[0-9a-f]{12}|voxcpm_design|noiz_[a-zA-Z0-9_-]{1,128})$")
 ]
+CallVoice = Annotated[str, StringConstraints(pattern=r"^(tuanzi|xiaotian|yunzhou|clone:[a-zA-Z0-9_-]{1,128})$")]
 Mode = Literal["companion", "idol", "memorial"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
 
@@ -76,6 +77,7 @@ class SystemStatus(BaseModel):
     llm_available: bool
     tts_available: bool
     stt_available: bool
+    s2s_configured: bool
     memory_available: bool
     uptime: float = Field(ge=0)
 
@@ -140,12 +142,34 @@ class CompanionSettings(BaseModel):
     mode: Mode = "companion"
     dialect: Dialect = "mandarin"
     voice_id: Optional[VoiceID] = None
+    call_voice: CallVoice = "tuanzi"
     auto_memory: bool = True
 
 
 class NoteRequest(BaseModel):
     text: str = Field(min_length=1, max_length=400, pattern=r"\S")
     kind: Literal["fact", "story", "style"] = "fact"
+
+
+LearnedStyle = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=600)]
+
+
+class StyleRevision(BaseModel):
+    text: LearnedStyle
+    at: datetime = Field(default_factory=utc_now)
+
+
+class GrowthPreview(BaseModel):
+    persona_id: str | None = Field(default=None, max_length=128)
+    conversation_id: str | None = Field(default=None, min_length=1, max_length=128)
+    feedback: str = Field(default="", max_length=2000)
+    examples: str = Field(default="", max_length=8000)
+
+
+class GrowthChange(BaseModel):
+    expected_updated_at: datetime
+    action: Literal["apply", "undo", "clear"]
+    text: LearnedStyle | None = None
 
 
 class PersonaSkill(CompanionSettings):
@@ -155,6 +179,7 @@ class PersonaSkill(CompanionSettings):
     name: Name
     description: str = Field(default="", max_length=500)
     version: str = "1.0.0"
+    growth: list[StyleRevision] = Field(default_factory=list, max_length=8)
     author: str = "user"
     system_prompt: str = Field(default="", max_length=20_000)
     style_parameters: PersonaStyleParameters = Field(default_factory=PersonaStyleParameters)
@@ -167,6 +192,7 @@ class PersonaSkill(CompanionSettings):
 
 
 class PersonaCreateRequest(CompanionSettings):
+    initial_style: LearnedStyle | None = None
     name: Name
     description: str = Field(default="", max_length=500)
     system_prompt: str = Field(default="", max_length=20_000)
@@ -176,10 +202,12 @@ class PersonaCreateRequest(CompanionSettings):
 
 
 class PersonaUpdateRequest(BaseModel):
+    growth_change: GrowthChange | None = None
     name: Optional[Name] = None
     mode: Optional[Mode] = None
     dialect: Optional[Dialect] = None
     voice_id: Optional[VoiceID] = None
+    call_voice: Optional[CallVoice] = None
     auto_memory: Optional[bool] = None
     description: Optional[str] = Field(default=None, max_length=500)
     system_prompt: Optional[str] = Field(default=None, max_length=20_000)
@@ -217,7 +245,7 @@ class PersonaEvaluation(BaseModel):
 
 
 class PersonaOptimizeRequest(BaseModel):
-    """人格优化请求：基于用户反馈微调风格参数"""
+    """基于用户反馈学习说话习惯"""
 
     feedback: Optional[str] = Field(default=None, max_length=2000)
 

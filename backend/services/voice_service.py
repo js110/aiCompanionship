@@ -18,7 +18,7 @@ from services.voxcpm_service import get_voxcpm_service
 AUDIO_CACHE_DIR = "./audio_cache"
 
 
-async def decode_audio(audio: bytes, limit: int, min_seconds: float) -> bytes:
+async def decode_audio(audio: bytes, limit: int, min_seconds: float, *, rate: int = 16000) -> bytes:
     """Bound decoded length as well as upload size. FFmpeg reads only stdin."""
     proc = await asyncio.create_subprocess_exec(
         "ffmpeg",
@@ -33,7 +33,7 @@ async def decode_audio(audio: bytes, limit: int, min_seconds: float) -> bytes:
         "-t",
         str(limit + 1),
         "-ar",
-        "16000",
+        str(rate),
         "-ac",
         "1",
         "-f",
@@ -49,9 +49,9 @@ async def decode_audio(audio: bytes, limit: int, min_seconds: float) -> bytes:
         if proc.returncode is None:
             proc.kill()
             await proc.wait()
-    if proc.returncode or not min_seconds <= len(pcm) / 32000 <= limit:
+    if proc.returncode or not min_seconds <= len(pcm) / (2 * rate) <= limit:
         raise ValueError("录音损坏或时长不合适")
-    segment = AudioSegment(pcm, frame_rate=16000, sample_width=2, channels=1)
+    segment = AudioSegment(pcm, frame_rate=rate, sample_width=2, channels=1)
     if segment.rms < 12:
         raise ValueError("录音音量太低")
     return segment.export(io.BytesIO(), format="wav").getvalue()

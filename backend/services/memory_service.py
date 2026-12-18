@@ -8,7 +8,7 @@ from typing import Optional
 
 from config import settings
 from models.schemas import MemoryItem, Message, MessageRole, PersonaSkill
-from services.journal import Journal, extract_note
+from services.journal import Journal, extract_note, is_address
 
 logger = logging.getLogger(__name__)
 
@@ -102,13 +102,13 @@ class MemoryService:
         rows.sort(key=lambda r: len(terms.intersection(r["content"].lower())), reverse=True)
         return [MemoryItem(id=r["id"], text=r["content"], metadata=r) for r in rows[:limit]]
 
-    def build_messages(self, persona: PersonaSkill, system: str, conversation_id: str, query: str):
+    def context(self, persona: PersonaSkill, system: str, conversation_id: str, query: str = ""):
         recent = self.get_conversation_history(
             conversation_id, min(12, settings.max_conversation_history), persona.id
         )
         notes = self.journal.recall(persona.id, query)
         # Keep user-supplied memories out of the system instruction.
-        if self.embedding_enabled:
+        if self.embedding_enabled and query:
             hits = self.search_similar_memories(query, 4, conversation_id, persona.id)
             seen = {m["content"] for m in recent}
             notes += [
@@ -130,12 +130,21 @@ class MemoryService:
         }
         signals = {}
         for note in notes:
-            if note["kind"] == "style" and not re.search("不|别|唔|少|避免", note["text"]):
+            if is_address(note):
+                signals["address"] = "尊重资料中用户指定的称呼，自然使用，避免每句都叫名字"
+            elif note["kind"] == "style" and not re.search("不|别|唔|少|避免", note["text"]):
                 for pattern, (key, hint) in preferences.items():
                     if re.search(pattern, note["text"]):
                         signals.setdefault(key, hint)
         if signals:
             system += "\n按最近明确的交流偏好微调风格：" + "。".join(signals.values()) + "。"
+        if persona.growth:
+            # Only the current, approved block. No examples or previous versions.
+            notes.append({"kind": "learned_style", "text": persona.growth[-1].text})
+        return system, notes, list(reversed(recent))
+
+    def build_messages(self, persona: PersonaSkill, system: str, conversation_id: str, query: str):
+        system, notes, recent = self.context(persona, system, conversation_id, query)
         messages = [Message(role=MessageRole.SYSTEM, content=system)]
         if notes:
             messages.append(
@@ -147,7 +156,7 @@ class MemoryService:
                     ),
                 )
             )
-        messages.extend(Message(role=row["role"], content=row["content"][:1500]) for row in reversed(recent))
+        messages.extend(Message(role=row["role"], content=row["content"][:1500]) for row in recent)
         messages.append(Message(role=MessageRole.USER, content=query))
         return messages, len(notes)
 

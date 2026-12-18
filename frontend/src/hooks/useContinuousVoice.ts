@@ -1,399 +1,250 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
-import { api, audioSrc } from '../lib/api'
+import { useEffect, useRef, useState } from 'react'
+import captureUrl from '../lib/capture.js?worker&url'
 import type { VoicePhase } from '../types'
 
-interface UseContinuousVoiceOptions {
+interface Options {
   conversationId: string
   personaId: string
-  onExchangeComplete?: (userText: string, assistantText: string) => void
-  silenceThreshold?: number // RMS静音阈值（0-1）
-  silenceDurationMs?: number // 静音多久判定说完
+  onExchangeComplete: (userText: string, assistantText: string) => void
 }
 
-interface ContinuousVoiceState {
+interface CallState {
   phase: VoicePhase
-  partialUserText: string
-  assistantText: string
-  error: string | null
-  firstAudioLatencyMs: number | null
+  user: string
+  reply: string
+  error: string
+  muted: boolean
+  latency?: number
+  connectedAt?: number
 }
 
-const RMS_POLL_MS = 80
+const initial: CallState = { phase: 'idle', user: '', reply: '', error: '', muted: false }
 
-export function useContinuousVoice({
-  conversationId,
-  personaId,
-  onExchangeComplete,
-  silenceThreshold = 0.015,
-  silenceDurationMs = 900,
-}: UseContinuousVoiceOptions) {
-  const [state, setState] = useState<ContinuousVoiceState>({
-    phase: 'idle',
-    partialUserText: '',
-    assistantText: '',
-    error: null,
-    firstAudioLatencyMs: null,
-  })
+function endpoint({ personaId, conversationId }: Options) {
+  const url = new URL((import.meta.env.VITE_API_BASE_URL ?? '') + '/ws/s2s', location.href)
+  url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
+  url.searchParams.set('persona_id', personaId)
+  url.searchParams.set('conversation_id', conversationId)
+  return url.href
+}
 
-  const setPhase = useCallback((phase: VoicePhase) => {
-    setState((prev) => ({ ...prev, phase }))
-  }, [])
+class VoiceCall {
+  private socket?: WebSocket
+  private stream?: MediaStream
+  private capture?: AudioWorkletNode
+  private context?: AudioContext
+  private microphone?: AnalyserNode
+  private playback?: AnalyserNode
 
-  const streamRef = useRef<MediaStream | null>(null)
-  const audioCtxRef = useRef<AudioContext | null>(null)
-  const analyserRef = useRef<AnalyserNode | null>(null)
-  const pollTimerRef = useRef<number | null>(null)
+  meter(speaking: boolean) {
+    return speaking ? this.playback : this.muted ? undefined : this.microphone
+  }
 
-  const recorderRef = useRef<MediaRecorder | null>(null)
-  const chunksRef = useRef<Blob[]>([])
-  const mimeTypeRef = useRef<string>('audio/webm')
+  private timer?: number
+  private sources = new Set<AudioBufferSourceNode>()
+  private cursor = 0
+  private turn = 0
+  private completed = false
+  private interrupted = false
+  private muted = false
+  private stopped = false
+  private speechEnd = 0
 
-  const activeAudio = useRef<HTMLAudioElement | null>(null)
-  const serial = useRef(0)
-  const speechStartedRef = useRef(false)
-  const lastVoiceTsRef = useRef(0)
-  const recordingStarted = useRef(0)
-  const loudCountRef = useRef(0) // 打断检测：连续高电平采样计数
+  constructor(private options: Options, private update: (patch: Partial<CallState>) => void) {}
 
-  const abortRef = useRef<AbortController | null>(null)
-  const audioQueueRef = useRef<HTMLAudioElement[]>([])
-  const playingRef = useRef(false)
-  const currentAiTextRef = useRef('')
-  const processingRef = useRef(false)
-  const stoppedRef = useRef(true)
-
-  // ---------- 音频队列顺序播放 ----------
-
-  const stopAllAudio = useCallback(() => {
-    serial.current++
-    if (activeAudio.current) {
-      activeAudio.current.pause()
-      activeAudio.current.removeAttribute('src')
-      activeAudio.current.load()
-      activeAudio.current = null
-    }
-    audioQueueRef.current.forEach((a) => {
-      a.pause()
-      a.src = ''
-    })
-    audioQueueRef.current = []
-    playingRef.current = false
-
-  }, [])
-
-  const playQueue = useCallback(async () => {
-    if (playingRef.current) return
-    const version = serial.current
-    playingRef.current = true
-    setPhase('speaking')
-
-    while (audioQueueRef.current.length > 0) {
-      const audio = audioQueueRef.current.shift()!
-      activeAudio.current = audio
-      try {
-        await new Promise<void>((resolve) => {
-          audio.onended = () => resolve()
-          audio.onemptied = () => resolve()
-          const failed = () => {
-            if (version === serial.current) setState(prev => ({ ...prev, error: '播放失败，请检查音频权限' }))
-            resolve()
-          }
-          audio.onerror = failed
-          audio.play().catch(failed)
-        })
-        if (serial.current !== version) return
-        activeAudio.current = null
-      } catch {
-        break
+  async open() {
+    try {
+      if (!navigator.mediaDevices || !window.AudioWorkletNode) {
+        return this.stop('请用支持 AudioWorklet 的浏览器，在 localhost 或 HTTPS 下通话。')
       }
-    }
-
-    playingRef.current = false
-    if (stoppedRef.current) return
-    // 播完回到监听态，继续等用户开口
-    setState((prev) => ({
-      ...prev,
-      assistantText: '',
-      firstAudioLatencyMs: null,
-    }))
-    setPhase('listening')
-  }, [setPhase])
-
-  const enqueueAudio = useCallback(
-    (url: string) => {
-      const audio = new Audio(audioSrc(url))
-      audioQueueRef.current.push(audio)
-      void playQueue()
-    },
-    [playQueue],
-  )
-
-  // ---------- 处理一轮对话：blob -> STT -> SSE -> 播放 ----------
-
-  const processUtterance = useCallback(
-    async (blob: Blob) => {
-      if (processingRef.current || stoppedRef.current) return
-      processingRef.current = true
-      setPhase('thinking')
-      setState((prev) => ({ ...prev, partialUserText: '', assistantText: '', error: null }))
-
-      const controller = new AbortController()
-      abortRef.current = controller
-      let userText = ''
-      try {
-        const sttResult = await api.speechToText(blob, controller.signal)
-        if (controller.signal.aborted) return
-        userText = (sttResult.text ?? '').trim()
-        setState((prev) => ({ ...prev, partialUserText: userText }))
-
-        if (!userText) {
-          processingRef.current = false
-          setState((prev) => ({ ...prev, error: '没有听清，请再说一遍' }))
-          setPhase('listening')
-          return
-        }
-      } catch (e: any) {
-        if (abortRef.current === controller) processingRef.current = false
-        if (e?.name === 'CanceledError' || e?.name === 'AbortError') return
-        console.error('语音识别失败:', e)
-        setState((prev) => ({ ...prev, error: '语音识别服务不可用' }))
-        setPhase('listening')
-        return
-      }
-
-      // 流式对话 + 分句音频
-      currentAiTextRef.current = ''
-      let firstAudioTs: number | null = null
-
-      try {
-        for await (const event of api.streamConversation(
-          {
-            message: userText,
-            conversation_id: conversationId,
-            persona_id: personaId,
-            voice_input: true,
-          },
-          abortRef.current.signal,
-        )) {
-          switch (event.type) {
-            case 'text_chunk':
-              currentAiTextRef.current += event.content
-              setState((prev) => ({ ...prev, assistantText: currentAiTextRef.current }))
-              break
-            case 'audio_chunk': {
-              if (firstAudioTs === null && event.first_chunk_latency_ms) {
-                firstAudioTs = event.first_chunk_latency_ms
-                setState((prev) => ({ ...prev, firstAudioLatencyMs: event.first_chunk_latency_ms }))
+      const context = this.context = new AudioContext({ sampleRate: 48000, latencyHint: 'interactive' })
+      await context.resume()
+      if (this.stopped) return
+      const stream = await navigator.mediaDevices.getUserMedia({
+        audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true },
+      })
+      if (this.stopped) return stream.getTracks().forEach(track => track.stop())
+      this.stream = stream
+      stream.getAudioTracks()[0].onended = () => this.stop('麦克风已断开。')
+      await context.audioWorklet.addModule(captureUrl)
+      if (this.stopped) return
+      const capture = this.capture = new AudioWorkletNode(context, 'mic-capture', {
+        channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
+      })
+      capture.onprocessorerror = () => this.stop('麦克风音频处理失败。')
+      const socket = this.socket = new WebSocket(endpoint(this.options))
+      socket.binaryType = 'arraybuffer'
+      this.timer = window.setTimeout(() => this.stop('连接超时，请检查网络和模型配置。'), 25000)
+      socket.onclose = () => this.stop('连接已断开，请重新拨打。')
+      socket.onerror = () => this.stop('无法连接通话服务，请检查后端和允许的网页来源。')
+      socket.onmessage = event => {
+        if (this.stopped) return
+        try {
+          if (event.data instanceof ArrayBuffer) return this.play(event.data)
+          const msg = JSON.parse(event.data)
+          switch (msg.type) {
+            case 'ready': {
+              window.clearTimeout(this.timer)
+              capture.port.onmessage = ({ data }) => {
+                if (this.muted || socket.readyState !== WebSocket.OPEN) return
+                if (socket.bufferedAmount > 32000) return this.stop('网络拥堵，请重新拨打。')
+                socket.send(data)
               }
-              enqueueAudio(event.audio_url)
+              // Tap the microphone without routing its signal to the speakers.
+              this.microphone = context.createAnalyser()
+              this.playback = context.createAnalyser()
+              this.playback.connect(context.destination)
+              const mic = context.createMediaStreamSource(stream)
+              mic.connect(this.microphone)
+              mic.connect(capture).connect(context.destination)
+              this.update({ phase: 'listening', connectedAt: performance.now() })
               break
             }
-            case 'audio_info':
-              enqueueAudio(event.audio_url)
+            case 'speech':
+              this.flush()
+              this.turn = msg.turn
+              this.interrupted = this.completed = false
+              this.speechEnd = 0
+              this.update({ phase: 'recording', user: '', reply: '', latency: undefined })
               break
-            case 'audio_error':
+            case 'caption':
+              this.update({ user: msg.text })
+              if (msg.final && !this.sources.size && !this.interrupted && !this.completed) {
+                this.speechEnd = performance.now()
+                this.update({ phase: 'thinking' })
+              }
+              break
+            case 'reply':
+              if (!this.interrupted) this.update({ reply: msg.text })
+              break
+            case 'audio_end':
+              this.completed = true
+              this.acknowledge()
+              break
+            case 'exchange':
+              this.options.onExchangeComplete(msg.user, msg.reply)
+              break
+            case 'interrupted':
+              this.interrupt(false)
+              break
+            case 'closed':
+              this.stop()
+              break
             case 'error':
-              setState((prev) => ({ ...prev, error: event.error }))
-              break
-            case 'complete':
-              onExchangeComplete?.(userText, event.full_response)
-              break
+              this.stop(msg.message)
           }
-        }
-      } catch (e: any) {
-        if (e?.name !== 'AbortError') {
-          console.error('流式对话失败:', e)
-          setState((prev) => ({ ...prev, error: '对话服务出错，请重试' }))
-        }
-      } finally {
-        if (abortRef.current === controller) processingRef.current = false
-        if (!stoppedRef.current && !playingRef.current && abortRef.current === controller) {
-          setPhase('listening')
-        }
+        } catch { this.stop('无法处理通话数据，请重新拨打。') }
       }
-    },
-    [conversationId, personaId, enqueueAudio, onExchangeComplete, setPhase],
-  )
+    } catch { this.stop('无法启动音频，请检查麦克风权限和浏览器支持。') }
+  }
 
-  // ---------- 录音 ----------
-
-  const startNewRecorder = useCallback(() => {
-    if (!streamRef.current) return
-    chunksRef.current = []
-
-    const options = { mimeType: 'audio/webm;codecs=opus' }
-    if (!MediaRecorder.isTypeSupported(options.mimeType)) {
-      const fallbacks = ['audio/webm', 'audio/ogg;codecs=opus', 'audio/mp4']
-      for (const t of fallbacks) {
-        if (MediaRecorder.isTypeSupported(t)) {
-          options.mimeType = t
-          break
-        }
-      }
+  private send(type: string) {
+    if (this.socket?.readyState === WebSocket.OPEN) {
+      this.socket.send(JSON.stringify({ type, turn: this.turn }))
     }
-    mimeTypeRef.current = options.mimeType
+  }
 
-    const recorder = new MediaRecorder(streamRef.current, options)
-    recorder.ondataavailable = (e) => {
-      if (e.data.size > 0) chunksRef.current.push(e.data)
+  private play(bytes: ArrayBuffer) {
+    const ctx = this.context
+    if (!ctx || this.interrupted) return
+    if (this.cursor - ctx.currentTime > 30) return this.stop('音频播放积压，请重新拨打。')
+    const samples = new DataView(bytes)
+    const buffer = ctx.createBuffer(1, bytes.byteLength / 2, 24000)
+    const floats = buffer.getChannelData(0)
+    for (let i = 0; i < floats.length; i++) floats[i] = samples.getInt16(2 * i, true) / 32768
+    const node = ctx.createBufferSource()
+    node.buffer = buffer
+    node.connect(this.playback ?? ctx.destination)
+    this.sources.add(node)
+    node.onended = () => {
+      node.disconnect()
+      this.sources.delete(node)
+      this.acknowledge()
     }
-    recorder.onstop = () => {
-      if (recorderRef.current !== recorder) return
-      const blob = new Blob(chunksRef.current, { type: mimeTypeRef.current })
-      chunksRef.current = []
-      if (stoppedRef.current) return
-      if (blob.size < 800) {
-        // 太短忽略，轮询会自动重启新一轮
-        return
-      }
-      void processUtterance(blob)
+    const start = Math.max(ctx.currentTime + 0.025, this.cursor)
+    node.start(start)
+    this.cursor = start + buffer.duration
+    if (this.speechEnd) {
+      this.update({ latency: Math.round(performance.now() - this.speechEnd) })
+      this.speechEnd = 0
     }
+    if (this.sources.size === 1) this.update({ phase: 'speaking' })
+  }
 
-    recordingStarted.current = Date.now()
-    recorder.start()
-    recorderRef.current = recorder
-    speechStartedRef.current = false
-    lastVoiceTsRef.current = 0
-    loudCountRef.current = 0
-  }, [processUtterance])
-
-  // ---------- VAD 轮询 ----------
-
-  const pollRms = useCallback(() => {
-    const analyser = analyserRef.current
-    if (!analyser || stoppedRef.current) return
-
-    const data = new Float32Array(analyser.fftSize)
-    analyser.getFloatTimeDomainData(data)
-    let sum = 0
-    for (let i = 0; i < data.length; i++) sum += data[i] * data[i]
-    const rms = Math.sqrt(sum / data.length)
-
-    const now = Date.now()
-
-    // AI说话时的打断检测（barge-in）：持续大音量
-    if (playingRef.current) {
-      if (rms > silenceThreshold * 3.5) {
-        loudCountRef.current += 1
-        if (loudCountRef.current >= 6) {
-          // ~480ms 高电平 → 判定用户插话
-          stopAllAudio()
-          abortRef.current?.abort()
-          loudCountRef.current = 0
-          setPhase('listening')
-          setState((prev) => ({ ...prev, assistantText: '', error: null }))
-        }
-      } else {
-        loudCountRef.current = Math.max(0, loudCountRef.current - 1)
-      }
-      return
+  private acknowledge() {
+    if (this.completed && !this.sources.size && !this.interrupted && !this.stopped) {
+      this.send('played')
+      this.update({ phase: 'listening' })
     }
+  }
 
-    // 正常对话轮次检测
-    if (!processingRef.current && !playingRef.current && audioQueueRef.current.length === 0) {
-      // 空闲时自动开启新一轮录音（上一轮已被stop触发处理）
-      if (recorderRef.current?.state === 'inactive') {
-        startNewRecorder()
-        return
-      }
-      if (recorderRef.current?.state === 'recording') {
-        if (now - recordingStarted.current > 90000) {
-          if (!speechStartedRef.current) recorderRef.current.onstop = null
-          recorderRef.current.stop()
-          return
-        }
-        if (rms > silenceThreshold) {
-          if (!speechStartedRef.current) {
-            speechStartedRef.current = true
-            setPhase('recording')
-          }
-          lastVoiceTsRef.current = now
-        } else if (speechStartedRef.current && now - lastVoiceTsRef.current >= silenceDurationMs) {
-          // 说完了 → 结束录音触发处理
-          speechStartedRef.current = false
-          recorderRef.current?.stop()
-          setPhase('thinking')
-        }
-      }
-    }
-  }, [silenceThreshold, silenceDurationMs, stopAllAudio, startNewRecorder, setPhase])
+  private flush() {
+    this.sources.forEach(node => {
+      node.onended = null
+      node.stop()
+      node.disconnect()
+    })
+    this.sources.clear()
+    this.cursor = 0
+  }
 
-  // ---------- 开始 / 停止 ----------
+  interrupt(notify = true) {
+    this.interrupted = true
+    this.flush()
+    if (notify) this.send('interrupt')
+    this.update({ phase: 'listening', reply: '' })
+  }
 
-  const start = useCallback(async () => {
-    try {
-      const version = ++serial.current
-      setState((prev) => ({ ...prev, error: null }))
+  toggleMute() {
+    this.muted = !this.muted
+    this.stream?.getAudioTracks().forEach(track => { track.enabled = !this.muted })
+    this.send(this.muted ? 'mute' : 'unmute')
+    this.update({ muted: this.muted })
+  }
 
-      const stream = await navigator.mediaDevices.getUserMedia({
-        audio: {
-          channelCount: 1,
-          echoCancellation: true,
-          noiseSuppression: true,
-          autoGainControl: true,
-        },
-      })
-      if (version !== serial.current) { stream.getTracks().forEach(t => t.stop()); return }
-      streamRef.current = stream
-      stoppedRef.current = false
-
-      const ctx = new AudioContext()
-      audioCtxRef.current = ctx
-      const source = ctx.createMediaStreamSource(stream)
-      const analyser = ctx.createAnalyser()
-      analyser.fftSize = 1024
-      source.connect(analyser)
-      analyserRef.current = analyser
-
-      setPhase('listening')
-      startNewRecorder()
-      pollTimerRef.current = window.setInterval(pollRms, RMS_POLL_MS)
-    } catch (e) {
-      streamRef.current?.getTracks().forEach(t => t.stop())
-      void audioCtxRef.current?.close()
-      console.error('启动麦克风失败:', e)
-      setState((prev) => ({ ...prev, error: '无法访问麦克风，请检查权限设置' }))
-      setPhase('idle')
-    }
-  }, [pollRms, startNewRecorder, setPhase])
-
-  const stop = useCallback(() => {
-    stoppedRef.current = true
-    abortRef.current?.abort()
-    stopAllAudio()
-    if (pollTimerRef.current) {
-      window.clearInterval(pollTimerRef.current)
-      pollTimerRef.current = null
-    }
-    if (recorderRef.current?.state === 'recording') {
-      recorderRef.current.onstop = null
-      recorderRef.current.stop()
-    }
-    recorderRef.current = null
-    streamRef.current?.getTracks().forEach((t) => t.stop())
-    streamRef.current = null
-    void audioCtxRef.current?.close()
-    audioCtxRef.current = null
-    analyserRef.current = null
-    processingRef.current = false
-    setPhase('idle')
-    setState((prev) => ({ ...prev, partialUserText: '', assistantText: '' }))
-  }, [setPhase, stopAllAudio])
-
-  // 卸载清理
-  useEffect(() => {
-    return () => {
-      stop()
-    }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [])
-
-  return {
-    ...state,
-    isRunning: state.phase !== 'idle',
-    start,
-    stop,
+  stop(error = '') {
+    if (this.stopped) return
+    this.stopped = true
+    window.clearTimeout(this.timer)
+    this.flush()
+    this.capture?.port.close()
+    this.capture?.disconnect()
+    this.microphone?.disconnect()
+    this.playback?.disconnect()
+    this.stream?.getTracks().forEach(track => track.stop())
+    if (this.context) void this.context.close()
+    this.send('stop')
+    this.socket?.close()
+    this.update({ ...initial, latency: undefined, connectedAt: undefined, error })
   }
 }
 
-export default useContinuousVoice
+export default function useContinuousVoice(options: Options) {
+  const [state, setState] = useState(initial)
+  const current = useRef<VoiceCall>()
+  useEffect(() => {
+    const stop = () => current.current?.stop()
+    window.addEventListener('pagehide', stop)
+    return () => {
+      window.removeEventListener('pagehide', stop)
+      stop()
+    }
+  }, [options.personaId, options.conversationId])
+
+  function start() {
+    current.current?.stop()
+    const call = current.current = new VoiceCall(options, patch => {
+      setState(old => ({ ...old, ...patch }))
+    })
+    setState({ ...initial, phase: 'connecting' })
+    void call.open()
+  }
+
+  return {
+    ...state, start,
+    meter: current.current?.meter(state.phase === 'speaking'),
+    stop: () => current.current?.stop(),
+    interrupt: () => current.current?.interrupt(),
+    toggleMute: () => current.current?.toggleMute(),
+  }
+}

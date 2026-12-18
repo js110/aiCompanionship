@@ -9,6 +9,17 @@ from pathlib import Path
 from models.schemas import NoteRequest, utc_now
 
 
+# Capture explicit preferences only. Never interpolate a nickname into system instructions.
+ADDRESS = re.compile(
+    r"(?:以后|以後|下次)(?:你|请|請)?(?:就)?(?:叫我|喊我|称呼我|稱呼我|嗌我)"
+    r"[，,：: ]*([A-Za-z\u3400-\u9fff][A-Za-z0-9·\u3400-\u9fff]{0,15}?)(?:就好|就行|吧|啦)?"
+)
+
+
+def is_address(note: dict) -> bool:
+    return note["kind"] == "style" and bool(ADDRESS.fullmatch(note["text"]))
+
+
 def extract_note(message: str) -> NoteRequest | None:
     text = message.strip().rstrip("。！!")
     if (
@@ -19,6 +30,9 @@ def extract_note(message: str) -> NoteRequest | None:
         )
     ):
         return None
+    nickname = ADDRESS.fullmatch(text)
+    if nickname and not re.search(r"起床|吃饭|吃飯|帮忙|幫忙|做事|提醒|的时候|的時候|什么|什麼|[吗嗎呢]$", nickname[1]):
+        return NoteRequest(text="以后叫我" + nickname[1], kind="style")
     explicit = re.match(r"^(?:请|請|幫我|帮我)?(?:记住|記住|記低|记低)[：:，, ]*(.+)", text)
     if explicit and explicit[1].strip("：:，, "):
         return NoteRequest(text=explicit[1].strip())
@@ -81,6 +95,12 @@ class Journal:
                     "UPDATE notes SET text=?,kind=?,updated=?,source='manual' WHERE id=? AND persona=?",
                     (text, note.kind, now, note_id, persona),
                 ).rowcount
+            if source == "chat" and note.kind == "style" and ADDRESS.fullmatch(text):
+                db.execute(
+                    """DELETE FROM notes WHERE persona=? AND kind='style' AND source='chat'
+                       AND text LIKE '以后叫我%' AND text<>?""",
+                    (persona, text),
+                )
             if source == "chat" and text.startswith(("我叫", "我的生日是", "我嘅生日係")):
                 prefix = next(s for s in ("我叫", "我的生日是", "我嘅生日係") if text.startswith(s))
                 db.execute(
@@ -106,7 +126,10 @@ class Journal:
 
         terms = grams(query)
         notes = self.list_notes(persona)
-        styles = [n for n in notes if n["kind"] == "style"][:3]
+        # Keep the most recent preferred form of address across unrelated style changes.
+        address = next((n for n in notes if is_address(n)), None)
+        styles = [address] if address else []
+        styles += [n for n in notes if n["kind"] == "style" and not is_address(n)][:3 - len(styles)]
         facts = [n for n in notes if n["kind"] != "style"]
         facts.sort(key=lambda n: len(terms & grams(n["text"])), reverse=True)
         return [{"kind": n["kind"], "text": n["text"]} for n in styles + facts[:6]]

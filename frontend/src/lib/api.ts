@@ -10,7 +10,7 @@ import type {
   PersonaCreateRequest,
   PersonaUpdateRequest,
   PersonaEvaluation,
-  StreamEvent, Note, Clone, Dialect,
+  Note, Clone, CloneResult, Dialect,
 } from '../types'
 
 interface RawMemoriesResponse {
@@ -46,7 +46,31 @@ export function failure(e: unknown) {
   return '暂时无法完成，请检查后端连接后重试'
 }
 
+function encodedAudio(file: File) {
+  return new Promise<string>((resolve, reject) => {
+    const reader = new FileReader()
+    reader.onload = () => resolve(String(reader.result).split(',')[1])
+    reader.onerror = () => reject(reader.error)
+    reader.readAsDataURL(file)
+  })
+}
+
 export const api = {
+  async checkDoubao(speaker_id: string): Promise<CloneResult> {
+    return (await client.post('/api/voice-clone/doubao/status', { speaker_id })).data
+  },
+
+  async registerDoubao(speaker_id: string, file: File, authorized: boolean, confirm_training: boolean): Promise<CloneResult> {
+    return (await client.post('/api/voice-clone/doubao/register', {
+      speaker_id, audio_data: await encodedAudio(file), authorized, confirm_training,
+    })).data
+  },
+
+  async previewGrowth(request: { persona_id?: string; conversation_id?: string; examples: string; feedback: string }):
+    Promise<{ style: string; message_count: number; engine: string }> {
+    return (await client.post('/api/persona/growth/preview', request)).data
+  },
+
   async dialects(): Promise<Dialect[]> {
     return (await client.get('/api/persona/dialects')).data
   },
@@ -60,12 +84,7 @@ export const api = {
   },
 
   async addVoice(file: File, name: string, transcript: string, authorized: boolean): Promise<{ voice_id: string }> {
-    const audio = await new Promise<string>((resolve, reject) => {
-      const reader = new FileReader()
-      reader.onload = () => resolve(String(reader.result).split(',')[1])
-      reader.onerror = reject
-      reader.readAsDataURL(file)
-    })
+    const audio = await encodedAudio(file)
     return (await client.post('/api/voice-clone/voxcpm', {
       audio_data: audio, voice_name: name, transcript, authorized,
     })).data
@@ -101,63 +120,6 @@ export const api = {
   async sendMessage(request: ConversationRequest): Promise<ConversationResponse> {
     const { data } = await client.post<ConversationResponse>('/api/conversation', request)
     return data
-  },
-
-  async speechToText(audio: Blob, signal?: AbortSignal): Promise<{ text: string }> {
-    const form = new FormData()
-    const extension = audio.type.includes('webm') ? 'webm' : audio.type.includes('ogg') ? 'ogg' : 'wav'
-    form.append('file', audio, `recording.${extension}`)
-    const { data } = await client.post<{ text: string }>('/api/stt', form, { signal })
-    return data
-  },
-
-  /**
-   * SSE流式对话：产出 text_chunk / audio_chunk / audio_end / complete / error 事件
-   */
-  async *streamConversation(
-    request: ConversationRequest,
-    signal?: AbortSignal,
-  ): AsyncGenerator<StreamEvent> {
-    const base = import.meta.env.VITE_API_BASE_URL ?? ''
-    const response = await fetch(`${base}/stream/conversation/sse`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        message: request.message,
-        persona_id: request.persona_id,
-        conversation_id: request.conversation_id,
-        voice_input: request.voice_input ?? false,
-      }),
-      signal,
-    })
-
-    if (!response.ok || !response.body) {
-      throw new Error(`SSE请求失败: ${response.status}`)
-    }
-
-    const reader = response.body.getReader()
-    const decoder = new TextDecoder()
-    let buffer = ''
-
-    while (true) {
-      const { done, value } = await reader.read()
-      if (done) break
-      buffer += decoder.decode(value, { stream: true })
-
-      let boundary: number
-      while ((boundary = buffer.indexOf('\n\n')) !== -1) {
-        const rawEvent = buffer.slice(0, boundary)
-        buffer = buffer.slice(boundary + 2)
-        for (const line of rawEvent.split('\n')) {
-          if (!line.startsWith('data: ')) continue
-          try {
-            yield JSON.parse(line.slice(6)) as StreamEvent
-          } catch {
-            // 忽略无法解析的事件
-          }
-        }
-      }
-    }
   },
 
   async textToSpeech(request: VoiceRequest): Promise<VoiceResponse> {

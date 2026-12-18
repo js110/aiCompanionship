@@ -1,0 +1,80 @@
+.call-dialog { width: 100vw; }
+.call-dialog .drawer { display: flex; flex-direction: column; }
+.call-dialog .panel-title {
+  border: 0; background: linear-gradient(var(--glass), transparent);
+  padding: 18px clamp(18px, 3vw, 40px);
+}
+.call-dialog .panel-title button { background: var(--glass); border-radius: 50%; }
+.call-dialog .panel-title h2 { font-size: 16px; }
+.call { flex: 1; display: flex; flex-direction: column; align-items: center; text-align: center; padding: 0 14px; }
+.call-stage { display: flex; flex-direction: column; align-items: center; width: 100%; padding-top: clamp(30px,9dvh,100px); }
+.call-face .portrait { width: clamp(120px, 20dvh, 200px); height: auto; aspect-ratio: 1; }
+.call-face::after,.call-face::before {
+  content: ''; position: absolute; inset: -17px; border: 1px solid var(--glass); border-radius: inherit;
+}
+.call-face::before { inset: -32px; opacity: .6; }
+.call[data-phase=speaking] .call-face::before,.call[data-phase=recording] .call-face::before {
+  animation: ripple 1.65s ease-out infinite;
+}
+@keyframes ripple {
+  from { transform: scale(.85); opacity: 1; }
+  to { transform: scale(1.12); opacity: 0; }
+}
+.call-stage h2 { font-size: clamp(24px,4vh,36px); font-weight: 600; max-width: 100%; margin-top: 10px; }
+.call-details,.call-stage .quiet { color: var(--muted); }
+.call-stage .quiet { margin-top: 14px; border-radius: 32px; color: var(--pine); background: var(--glass); }
+.call-state { margin-top: 18px; font-size: 15px; font-weight: 500; color: var(--ink); }
+.call-state time { font-variant-numeric: tabular-nums; margin-right: 12px; }
+.call-stage canvas { width: 174px; max-width: 90%; color: var(--pine); margin: 6px 0; }
+.call-body { flex: 1; width: min(100%,540px); display: flex; flex-direction: column; justify-content: center; padding: 14px 0; }
+.call-info,.subtitles {
+  padding: 16px 22px; background: var(--glass); box-shadow: 0 4px 24px #0618290c;
+  backdrop-filter: blur(18px); border-radius: 21px; margin-inline: auto; line-height: 1.8;
+}
+.call-info { width: min(100%,430px); color: var(--muted); font-size: 13px; }
+.call-info strong { display: flex; gap: 7px; align-items: center; justify-content: center; color: var(--ink); margin-bottom: 6px; }
+.subtitles { width: 100%; max-height: 22dvh; overflow: auto; scrollbar-width: thin; font-size: 17px; overflow-wrap: anywhere; }
+.subtitles small { color: var(--pine); margin-right: 10px; font-size: 13px; }
+.subtitles p + p { margin-top: 4px; }
+.call-footer { padding-bottom: max(24px,env(safe-area-inset-bottom)); }
+.call-footer > p { font-size: 12px; margin-top: 15px; }
+.call-footer,.call-state,.call-details { text-shadow: 0 0 5px var(--paper),0 0 9px var(--paper); }
+.dial { border-radius: 36px; padding: 14px 38px; font-size: 16px; gap: 10px; box-shadow: 0 6px 16px #03321b21; }
+.dial svg { width: 21px; height: 21px; }
+.call-controls { display: flex; justify-content: center; gap: clamp(12px,5vw,36px); }
+.call-controls button { font-size: 12px; display: flex; flex-direction: column; align-items: center; gap: 8px; }
+.call-controls span { background: var(--surface); display: grid; place-items: center; border-radius: 50%; width: clamp(50px,14vw,60px); aspect-ratio: 1; box-shadow: 0 4px 16px #0d283c19; }
+.call-controls button[aria-pressed=true] span { background: var(--pine); color: var(--on-pine); }
+.call-controls .hangup span { background: #d64d4b; color: white; }
+.call-controls button:hover:not(:disabled) span { transform: translateY(-2px); }
+@media (max-height: 760px) {
+  .call-stage { padding-top: 26px; }
+  .call-face .portrait { width: 112px; }
+  .call-state,.call-stage .quiet { margin-top: 8px; }
+  .call-footer { padding-bottom: 12px; }
+  .call-body { padding: 6px 0; }
+  .call-dialog .panel-title { padding-block: 10px; }
+}
+@media (min-height: 501px) and (max-height: 600px) {
+  .call-stage { padding-top: 12px; }
+  .call-face { margin-bottom: 14px; }
+  .call-face .portrait { width: 76px; }
+  .call-face::before { inset: -18px; }
+  .call-face::after { inset: -10px; }
+  .call-stage h2 { font-size: 21px; }
+  .call-info,.subtitles { padding: 10px 13px; font-size: 13px; }
+  .call-footer > p { margin-top: 6px; }
+}
+@media (max-height: 500px) {
+  .call-stage { padding-top: 0; }
+  .call-face { display: none; }
+  .call-stage h2 { margin: 0; font-size: 20px; }
+  .call-stage canvas { width: 120px; }
+  .call-footer { position: sticky; bottom: 0; width: 100%; background: var(--glass); border-radius: 18px 18px 0 0; padding: 8px; }
+  .call-footer > p { display: none; }
+  .call-controls span { width: 40px; }
+  .call-info,.subtitles { padding: 8px 14px; font-size: 13px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .call[data-phase] .call-face::before { animation: none; }
+}
