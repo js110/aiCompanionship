@@ -1,0 +1,12 @@
+page { background: #f8f5eb; color: #243f4e; font: 32rpx/1.5 sans-serif; }
+.container { padding: 32rpx; }
+h1 { font-size: 46rpx; margin: 20rpx 0; }
+h2 { font-size: 36rpx; }
+.card { border-radius: 24rpx; background: #fff; padding: 28rpx; margin: 24rpx 0; }
+.row { display: flex; align-items: center; gap: 16rpx; margin: 12rpx 0; }
+.message { padding: 18rpx; border-radius: 18rpx; margin: 16rpx 0; background: #fff; }
+.mine { background: #dbeee9; }
+.notice { color: #a53333; margin: 18rpx 0; }
+input, textarea, picker { padding: 18rpx; background: #fff; border-radius: 12rpx; margin: 16rpx 0; }
+button { margin: 16rpx 0; background: #24516a; color: #fff; }
+button[plain] { color: #24516a; border: none; }

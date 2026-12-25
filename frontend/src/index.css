@@ -352,3 +352,9 @@ dialog::backdrop,.scrim { background: #142a2440; backdrop-filter: blur(2px); }
 .clone-setup .check input { margin-top: 4px; }
 .clone-setup .hint + audio { display: block; }
 .clone-setup h3 svg { display: inline-block; margin-right: 6px; color: var(--pine); }
+
+form.boot { padding: 24px; overflow-y: auto; }
+form.boot h1 { color: var(--ink); font-size: 24px; font-weight: 600; }
+form.boot label,form.boot .primary { width: min(100%, 360px); }
+form.boot input { display: block; width: 100%; margin-top: 8px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--paper); }
+.chat-pane > aside.notice { max-height: 25dvh; overflow-y: auto; }

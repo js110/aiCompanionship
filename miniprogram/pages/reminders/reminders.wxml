@@ -1,0 +1,6 @@
+<view class="container">
+  <view>打开小程序时查看提醒；当前版本不提供微信后台通知。</view>
+  <view class="notice" wx:if="{{error}}">{{error}}</view>
+  <view class="card" wx:for="{{items}}" wx:key="id"><view>{{item.title}}</view><view>{{item.message}}</view>
+    <view>{{item.due_at}}</view><button size="mini" data-id="{{item.id}}" bindtap="dismiss">完成</button></view>
+</view>

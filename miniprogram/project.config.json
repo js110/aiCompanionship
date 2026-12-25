@@ -1,0 +1,8 @@
+{
+  "description": "小伴私有微信小程序（仅供个人使用）",
+  "appid": "touristappid",
+  "projectname": "xiaoban",
+  "miniprogramRoot": "./",
+  "compileType": "miniprogram",
+  "setting": {"es6": true, "minified": false}
+}

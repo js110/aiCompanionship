@@ -12,6 +12,13 @@ VoiceID = Annotated[
 CallVoice = Annotated[str, StringConstraints(pattern=r"^(tuanzi|xiaotian|yunzhou|clone:[a-zA-Z0-9_-]{1,128})$")]
 Mode = Literal["companion", "idol", "memorial"]
 Name = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=100)]
+Avatar = Annotated[
+    str,
+    StringConstraints(
+        pattern=r"^([0-5]|data:image/(jpeg|png|webp);base64,[A-Za-z0-9+/]+=*)$",
+        max_length=200_000,
+    ),
+]
 
 
 def utc_now() -> datetime:
@@ -79,6 +86,7 @@ class SystemStatus(BaseModel):
     stt_available: bool
     s2s_configured: bool
     memory_available: bool
+    auth_required: bool = False
     uptime: float = Field(ge=0)
 
 
@@ -177,6 +185,8 @@ class PersonaSkill(CompanionSettings):
 
     id: str
     name: Name
+    avatar: Optional[Avatar] = None
+    active_session_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     description: str = Field(default="", max_length=500)
     version: str = "1.0.0"
     growth: list[StyleRevision] = Field(default_factory=list, max_length=8)
@@ -194,6 +204,7 @@ class PersonaSkill(CompanionSettings):
 class PersonaCreateRequest(CompanionSettings):
     initial_style: LearnedStyle | None = None
     name: Name
+    avatar: Optional[Avatar] = None
     description: str = Field(default="", max_length=500)
     system_prompt: str = Field(default="", max_length=20_000)
     style_parameters: PersonaStyleParameters = Field(default_factory=PersonaStyleParameters)
@@ -204,6 +215,8 @@ class PersonaCreateRequest(CompanionSettings):
 class PersonaUpdateRequest(BaseModel):
     growth_change: GrowthChange | None = None
     name: Optional[Name] = None
+    avatar: Optional[Avatar] = None
+    active_session_id: Optional[str] = Field(default=None, min_length=1, max_length=128)
     mode: Optional[Mode] = None
     dialect: Optional[Dialect] = None
     voice_id: Optional[VoiceID] = None
@@ -278,3 +291,24 @@ class TTSStreamRequest(BaseModel):
     voice_model: str = "default"
     voice_id: Optional[str] = None
     speed: float = Field(default=1.0, ge=0.25, le=4.0)
+
+
+# ==================== 跨端同步、语料库、主动问候与备份 ====================
+
+
+class CorpusImportRequest(BaseModel):
+    raw_text: str = Field(min_length=2, max_length=200_000)
+    target_speaker: Optional[str] = Field(default=None, max_length=64)
+    source: str = Field(default="chat_log", max_length=64)
+
+
+class ConsolidateRequest(BaseModel):
+    conversation_id: str = Field(min_length=1, max_length=128)
+    limit: int = Field(default=24, ge=2, le=80)
+
+
+class ReminderCreateRequest(BaseModel):
+    persona_id: str = Field(min_length=1, max_length=128)
+    title: str = Field(min_length=1, max_length=120, pattern=r"\S")
+    message: str = Field(min_length=1, max_length=500, pattern=r"\S")
+    due_at: datetime

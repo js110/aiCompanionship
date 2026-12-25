@@ -19,8 +19,11 @@ from fastapi import (
     WebSocketDisconnect,
 )
 from fastapi.middleware.cors import CORSMiddleware
+
 from fastapi.staticfiles import StaticFiles
 
+from api.backup_routes import router as backup_router, configure_backup
+from api.companion_routes import router as companion_router, configure_companion
 from api.persona_routes import configure_persona_service
 from api.persona_routes import router as persona_router
 from api.streaming_routes import configure_streaming_service, get_streaming_service
@@ -41,6 +44,7 @@ from models.schemas import (
     VoiceRequest,
     VoiceResponse,
 )
+from services.auth import auth_enabled, PrivateAccess
 from services.seeduplex import serve_call
 from services.livekit_agent import init_livekit_agent, shutdown_livekit_agent
 from services.llm_service import LLMService
@@ -66,6 +70,8 @@ logger = logging.getLogger(__name__)
 
 app = FastAPI(title="AI Companion API", version="2.0.0")
 
+app.add_middleware(PrivateAccess)
+
 # CORS配置
 app.add_middleware(
     CORSMiddleware,
@@ -79,6 +85,8 @@ app.add_middleware(
 app.mount("/audio", StaticFiles(directory="./audio_cache"), name="audio")
 app.include_router(streaming_router)
 app.include_router(persona_router)
+app.include_router(backup_router)
+app.include_router(companion_router)
 app.include_router(voxcpm_router)
 app.include_router(doubao_router)
 app.include_router(system_router)
@@ -118,13 +126,18 @@ async def startup_event():
     global llm_service, memory_service, voice_service, persona_service
     logger.info("Starting AI Companion API v2.0...")
     
+    if settings.require_access_token and not auth_enabled():
+        raise RuntimeError("私有服务必须配置 ACCESS_TOKEN")
     # 初始化服务
     llm_service = LLMService()
     memory_service = MemoryService()
     voice_service = VoiceService()
     persona_service = PersonaService()
+    persona_service.initialize_sessions(memory_service.journal)
     configure_streaming_service(llm_service, memory_service, voice_service, persona_service)
     configure_persona_service(persona_service, memory_service)
+    configure_backup(persona_service, memory_service)
+    configure_companion(persona_service, memory_service)
     configure_vision_service(llm_service, memory_service, persona_service)
     
     # 初始化LiveKit Agent（如果配置了API密钥）
@@ -173,6 +186,7 @@ async def health_check():
         stt_available=bool(settings.mimo_api_key or settings.noiz_api_key),
         s2s_configured=bool((settings.doubao_api_key or "").strip()),
         memory_available=memory_service is not None,
+        auth_required=auth_enabled(),
         uptime=uptime
     )
 

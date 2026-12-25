@@ -11,7 +11,7 @@ function Picture({ value }: { value: string }) {
 }
 
 export default function Portrait({ profile }: { profile: PersonaSkill }) {
-  const value = useMemo(() => portraitFor(profile.id), [profile])
+  const value = useMemo(() => portraitFor(profile.id, profile.avatar), [profile])
   return <Picture value={value}/>
 }
 
@@ -40,7 +40,7 @@ export function PortraitPicker({ value, onChange, onReading }: PickerProps) {
         <button className="secondary" onClick={() => input.current?.click()}><Camera size={16}/>选择照片</button>
         <input ref={input} aria-label="选择头像文件" hidden type="file" accept="image/jpeg,image/png,image/webp"
           onChange={e => { void choose(e.target.files?.[0]); e.target.value = '' }}/>
-        <p className="hint">照片居中裁剪，仅保存在此浏览器。</p>
+        <p className="hint">照片居中裁剪，保存在你的私有服务，供设备间同步。</p>
       </div>
     </div>
     <div className="portrait-list" role="group" aria-label="插画头像">

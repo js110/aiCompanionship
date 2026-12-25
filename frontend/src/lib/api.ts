@@ -30,19 +30,41 @@ interface MemoriesResponse {
   count: number
 }
 
-const client = axios.create({
-  baseURL: import.meta.env.VITE_API_BASE_URL ?? '',
-  timeout: 180_000,
+const configured = import.meta.env.VITE_API_BASE_URL ?? ''
+export function serverUrl() { return localStorage.getItem('companion.server') || configured }
+export function setServerUrl(value: string) {
+  const url = value.trim().replace(/\/+$/, '')
+  if (url && !/^https:\/\/[^/]+$/.test(url) && !/^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(url)) {
+    throw new Error('请填写 HTTPS 服务地址（本机调试可用 localhost）。')
+  }
+  if (url) localStorage.setItem('companion.server', url)
+  else localStorage.removeItem('companion.server')
+}
+export function getToken() { return sessionStorage.getItem('companion.token') ?? '' }
+export function setToken(value: string) {
+  if (value.trim() && !/^[!-~]+$/.test(value.trim())) throw new Error('访问密钥请使用可打印的英文字符和数字')
+  if (value.trim()) sessionStorage.setItem('companion.token', value.trim())
+  else sessionStorage.removeItem('companion.token')
+}
+const client = axios.create({ timeout: 180_000 })
+client.interceptors.request.use(config => {
+  config.baseURL = serverUrl()
+  const token = getToken()
+  if (token) config.headers.set('Authorization', 'Bearer ' + token)
+  return config
 })
 
-export function audioSrc(url: string) {
-  return (import.meta.env.VITE_API_BASE_URL ?? '') + url
+export async function audioSrc(url: string) {
+  if (!url.startsWith('/audio/')) throw new Error('音频地址无效')
+  const { data } = await client.get<Blob>(url, { responseType: 'blob' })
+  return URL.createObjectURL(data)
 }
 
 export function failure(e: unknown) {
   const detail = axios.isAxiosError(e) ? e.response?.data?.detail : null
   if (typeof detail === 'string') return detail
   if (Array.isArray(detail)) return '请检查填写的内容或录音文件大小'
+  if (!axios.isAxiosError(e) && e instanceof Error) return e.message
   return '暂时无法完成，请检查后端连接后重试'
 }
 
@@ -56,6 +78,44 @@ function encodedAudio(file: File) {
 }
 
 export const api = {
+  async sessions(id: string): Promise<Array<{ session_id: string; message_count: number; updated_at: string }>> {
+    return (await client.get('/api/persona/' + encodeURIComponent(id) + '/sessions')).data
+  },
+
+  async reminders() { return (await client.get('/api/reminders')).data as Array<{ id: string; due_at: string }> },
+
+  async dueReminders(): Promise<Array<{ id: string; persona_id: string; title: string; message: string; due_at: string }>> {
+    return (await client.get('/api/reminders/due')).data
+  },
+
+  async addReminder(persona_id: string, title: string, message: string, due_at: string) {
+    return (await client.post('/api/reminders', { persona_id, title, message, due_at })).data
+  },
+
+  async dismissReminder(id: string) { await client.post('/api/reminders/' + encodeURIComponent(id) + '/dismiss') },
+
+  async consolidate(id: string, conversation_id: string): Promise<{ saved_notes: string[] }> {
+    return (await client.post('/api/persona/' + encodeURIComponent(id) + '/memory/consolidate', { conversation_id })).data
+  },
+
+  async importCorpus(id: string, raw_text: string, target_speaker: string) {
+    return (await client.post('/api/persona/' + encodeURIComponent(id) + '/corpus', { raw_text, target_speaker })).data as { imported: number; skipped: number }
+  },
+
+  async exportBackup(passphrase: string): Promise<{ archive: string }> {
+    return (await client.post('/api/backup/export', { passphrase })).data
+  },
+
+  async importBackup(passphrase: string, archive: string): Promise<void> {
+    await client.post('/api/backup/import', { passphrase, archive, confirm_replace: true })
+  },
+
+  async stt(file: File): Promise<{ text: string }> {
+    const form = new FormData()
+    form.append('file', file)
+    return (await client.post('/api/stt', form, { timeout: 120_000 })).data
+  },
+
   async checkDoubao(speaker_id: string): Promise<CloneResult> {
     return (await client.post('/api/voice-clone/doubao/status', { speaker_id })).data
   },

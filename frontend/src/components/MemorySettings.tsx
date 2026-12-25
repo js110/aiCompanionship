@@ -143,7 +143,7 @@ export default function MemorySettings({ profile, session, draft, update, cleare
             if (confirm('清除本次聊天记录？长期记忆将保留。')) void change(async () => { await api.clearMemories(session, profile.id); cleared() })
           }}>清除本次聊天</button>
           <button className="danger ml-auto" onClick={() => {
-            if (confirm('清空这位伴侣所有对话和长期记忆？声音与性格设定将保留。')) void change(async () => { await api.forgetAll(profile.id); cleared() })
+            if (confirm('清空这位伴侣所有对话、长期记忆、提醒和导入范例？声音与性格设定将保留。')) void change(async () => { await api.forgetAll(profile.id); cleared() })
           }}>清空全部聊天和记忆</button>
         </div>
       </details>

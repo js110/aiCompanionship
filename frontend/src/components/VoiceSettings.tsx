@@ -74,8 +74,12 @@ export default function VoiceSettings({ profile, dialects, onSave, onRefresh }: 
         <button className="secondary" onClick={() => void run(async () => {
           const result = await api.textToSpeech({ text: example, voice_id: voice || null, dialect })
           if (audio.current) {
-            audio.current.src = audioSrc(result.audio_url)
-            await audio.current.play()
+            const player = audio.current
+            const src = await audioSrc(result.audio_url)
+            if (player.src.startsWith('blob:')) URL.revokeObjectURL(player.src)
+            if (!player.isConnected) return URL.revokeObjectURL(src)
+            player.src = src
+            await player.play()
           }
         })}><Play size={14}/>试听朗读</button>
         <button className="primary ml-auto" disabled={callVoice === 'clone' && (!validId || blocked)} onClick={() => void run(async () =>
