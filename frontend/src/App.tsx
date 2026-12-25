@@ -15,6 +15,7 @@ import type { Dialect, Message, PersonaSkill } from './types'
 import { api, audioSrc, failure, serverUrl, setServerUrl, getToken, setToken } from './lib/api'
 
 const LiveKitVoiceChat = lazy(() => import('./components/LiveKitVoiceChat'))
+const needsServer = Capacitor.isNativePlatform() || import.meta.env.VITE_EXTERNAL_BACKEND === 'true'
 const titles = { create: '创建伴侣', profile: '性格与设定', notes: '记忆册', voice: '声音与方言', call: '语音通话', image: '看图聊天', private: '私有空间' }
 
 export default function App() {
@@ -30,7 +31,7 @@ export default function App() {
 
   const load = useCallback(async () => {
     try {
-      if (Capacitor.isNativePlatform() && !serverUrl()) { setLocked(true); return }
+      if (needsServer && !serverUrl()) { setLocked(true); return }
       const health = await api.health()
       if (health.auth_required && !getToken()) { setLocked(true); return }
       const [{ personas }, options] = await Promise.all([api.listPersonas(), api.dialects()])
@@ -68,7 +69,7 @@ export default function App() {
     } catch (err) { setError((err as Error).message) }
   }}>
     <h1>小伴 · 私有空间</h1>
-    <label>服务地址（网页留空使用本站） 服务地址<input value={address} onChange={e => setAddress(e.target.value)}
+    <label>{needsServer ? '私有后端地址' : '服务地址（网页留空使用本站）'}<input required={needsServer} value={address} onChange={e => setAddress(e.target.value)}
       placeholder="https://your-private-domain.example"/></label>
     <label>访问密钥<input type="password" autoComplete="current-password" value={password}
       onChange={e => setPassword(e.target.value)}/></label>

@@ -99,7 +99,7 @@ export default function PrivateTools({ profile, session, onRestore }: Props) {
       link.download = 'xiaoban-' + new Date().toISOString().slice(0, 10) + '.backup'
       link.click()
       setTimeout(() => URL.revokeObjectURL(url), 5000)
-      setNotice('加密备份已下载。请另存到你信任的离线位置。')
+      setNotice('已发起加密备份下载，请确认文件已保存。')
     })}>下载加密备份</button>
     <label>从备份恢复<input type="file" accept=".backup" disabled={password.length < 12} onChange={e => {
       const file = e.target.files?.[0]
