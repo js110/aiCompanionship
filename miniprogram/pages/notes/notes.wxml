@@ -1,0 +1,6 @@
+<view class="container">
+  <view class="notice" wx:if="{{error}}">{{error}}</view>
+  <view class="card" wx:for="{{notes}}" wx:key="id"><view selectable>{{item.text}}</view><button size="mini" plain data-id="{{item.id}}" bindtap="remove">删除</button></view>
+  <input value="{{text}}" bindinput="onText" placeholder="添加一条个人信息或往事"/>
+  <button bindtap="add">记下来</button>
+</view>

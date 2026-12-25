@@ -2,6 +2,7 @@ import json
 import logging
 import re
 import uuid
+from contextlib import closing
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import List, Optional
@@ -177,6 +178,21 @@ class PersonaService:
 
     # ---------- CRUD ----------
 
+    def initialize_sessions(self, journal):
+        changed = False
+        with closing(journal.connect()) as db:
+            for profile in self.personas.values():
+                if profile.active_session_id:
+                    continue
+                row = db.execute(
+                    "SELECT session FROM messages WHERE persona=? ORDER BY id DESC LIMIT 1",
+                    (profile.id,),
+                ).fetchone()
+                profile.active_session_id = row[0] if row else uuid.uuid4().hex
+                changed = True
+        if changed:
+            self._save()
+
     def list_personas(self) -> List[PersonaSkill]:
         personas = sorted(
             self.personas.values(),
@@ -196,6 +212,7 @@ class PersonaService:
     def create_persona(self, request: PersonaCreateRequest) -> PersonaSkill:
         persona = PersonaSkill(
             id=f"persona_{uuid.uuid4().hex[:12]}",
+            active_session_id=uuid.uuid4().hex,
             growth=[StyleRevision(text=request.initial_style)] if request.initial_style else [],
             **request.model_dump(exclude={"initial_style"}),
         )
@@ -231,6 +248,8 @@ class PersonaService:
             updates["growth"] = growth[-8:]
             prefix, _, revision = persona.version.rpartition(".")
             updates["version"] = f"{prefix}.{int(revision) + 1}" if revision.isdigit() else "1.0.1"
+        if "avatar" in request.model_fields_set:
+            updates["avatar"] = request.avatar
         if "voice_id" in request.model_fields_set:
             updates["voice_id"] = request.voice_id
         updates["updated_at"] = datetime.now(timezone.utc)
@@ -265,8 +284,13 @@ class PersonaService:
     def activate_persona(self, persona_id: str) -> Optional[PersonaSkill]:
         if persona_id not in self.personas:
             return None
+        previous = self.active_persona_id
         self.active_persona_id = persona_id
-        self._save()
+        try:
+            self._save()
+        except OSError:
+            self.active_persona_id = previous
+            raise
         logger.info(f"激活人格: {self.personas[persona_id].name}")
         return self.get_persona(persona_id)
 

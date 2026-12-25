@@ -45,7 +45,13 @@ class Settings(BaseSettings):
     # 应用配置
     debug: bool = True
     port: int = 8000
-    cors_origins: str = "http://localhost:3000,http://127.0.0.1:3000,http://localhost:5173,http://127.0.0.1:5173"
+    access_token: Optional[str] = None
+    require_access_token: bool = False
+    cors_origins: str = (
+        "http://localhost:3000,http://127.0.0.1:3000,"
+        "http://localhost:5173,http://127.0.0.1:5173,"
+        "capacitor://localhost,http://localhost,https://localhost"
+    )
     
     # 声音克隆配置
     voxcpm_model_id: str = "openbmb/VoxCPM2"
