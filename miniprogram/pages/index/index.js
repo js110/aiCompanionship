@@ -12,7 +12,7 @@ Page({
       this.server = server
       this.setData({ profiles: [], personaId: '', session: '', messages: [], input: '', activeName: '' })
     }
-    this.load()
+    if (!this.data.busy) this.load()
   },
   onHide() { this.recordStop() },
   load() {
@@ -25,6 +25,9 @@ Page({
       if (!profile) throw new Error('尚无伴侣，请先在网页版创建')
       const session = profile.active_session_id
       if (!session) throw new Error('请升级私有服务器')
+      if (session !== this.data.session || profile.id !== this.data.personaId) {
+        this.setData({ messages: [], input: '' })
+      }
       this.setData({ profiles: personas, personaId: profile.id, activeName: profile.name, session, error: '' })
       this.refresh()
     }).catch(err => this.setData({ error: err.message }))
@@ -32,9 +35,11 @@ Page({
   refresh() {
     if (!this.data.session) return
     const session = this.data.session
+    const persona = this.data.personaId
+    const revision = this.revision
     request('/api/memories/' + encodeURIComponent(this.data.session) +
       '?persona_id=' + encodeURIComponent(this.data.personaId)).then(({ memories }) => {
-      if (session !== this.data.session) return
+      if (session !== this.data.session || persona !== this.data.personaId || revision !== this.revision) return
       this.setData({ messages: memories.reverse().map(m => ({ id: m.id, role: m.role, text: m.content })) })
     }).catch(err => this.setData({ error: err.message }))
   },
@@ -56,6 +61,7 @@ Page({
   send() {
     const message = this.data.input.trim()
     if (!message || this.data.busy || !this.data.session) return
+    this.revision = (this.revision || 0) + 1
     const messages = this.data.messages.concat([{ id: 'local-' + Date.now(), role: 'user', text: message }])
     this.setData({ messages, input: '', busy: true, error: '' })
     request('/api/conversation', 'POST', {

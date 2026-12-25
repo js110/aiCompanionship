@@ -127,12 +127,6 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
   const dialect = dialects.find(d => d.id === profile.dialect)?.name ?? ''
   const disabled = busy || !ready
 
-  useEffect(() => {
-    if (disabled || panel) return
-    window.addEventListener('focus', refresh)
-    return () => window.removeEventListener('focus', refresh)
-  }, [disabled, panel, refresh])
-
   const reload = useCallback(async () => {
     setReady(false)
     try {
@@ -145,9 +139,17 @@ function Workspace({ profile, profiles, dialects, update, refresh, reset, showMe
 
   useEffect(() => {
     void reload()
-    window.addEventListener('focus', reload)
-    return () => window.removeEventListener('focus', reload)
   }, [reload])
+
+  useEffect(() => {
+    if (disabled || panel) return
+    function resume() {
+      refresh()
+      void reload()
+    }
+    window.addEventListener('focus', resume)
+    return () => window.removeEventListener('focus', resume)
+  }, [disabled, panel, refresh, reload])
 
   useEffect(() => {
     if (panel) {
