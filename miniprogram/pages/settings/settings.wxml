@@ -1,0 +1,8 @@
+<view class="container">
+  <view class="card"><view>私有服务器（HTTPS）</view><input placeholder="https://你的域名" value="{{server}}" bindinput="onServer"/>
+    <view>访问密钥</view><input password placeholder="单人访问密钥" value="{{token}}" bindinput="onToken"/>
+    <button bindtap="save">连接</button>
+    <view class="notice" wx:if="{{error}}">{{error}}</view>
+  </view>
+  <view>访问密钥保存在此设备的微信本地存储。不要在共享手机上登录。</view>
+</view>

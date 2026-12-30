@@ -60,6 +60,7 @@ export interface SystemStatus {
   stt_available: boolean
   s2s_configured: boolean
   memory_available: boolean
+  auth_required: boolean
   uptime: number
 }
 
@@ -95,7 +96,7 @@ export interface Note {
   id: string
   text: string
   kind: 'fact' | 'story' | 'style'
-  source: 'manual' | 'chat'
+  source: 'manual' | 'chat' | 'consolidated'
   updated: string
 }
 
@@ -117,6 +118,8 @@ export interface PersonaSkill extends CompanionSettings {
   growth: { text: string; at: string }[]
   id: string
   name: string
+  avatar?: string | null
+  active_session_id: string
   description: string
   version: string
   author: string
@@ -132,6 +135,7 @@ export interface PersonaSkill extends CompanionSettings {
 
 export interface PersonaCreateRequest extends Partial<CompanionSettings> {
   initial_style?: string
+  avatar?: string | null
   name: string
   description?: string
   system_prompt?: string
@@ -142,6 +146,8 @@ export interface PersonaCreateRequest extends Partial<CompanionSettings> {
 
 export interface PersonaUpdateRequest extends Partial<CompanionSettings> {
   growth_change?: GrowthChange
+  avatar?: string | null
+  active_session_id?: string | null
   name?: string
   description?: string
   system_prompt?: string

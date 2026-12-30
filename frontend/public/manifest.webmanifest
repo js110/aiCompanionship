@@ -1,0 +1,13 @@
+{
+  "name": "小伴 · AI 陪伴",
+  "short_name": "小伴",
+  "description": "私有 AI 陪伴应用",
+  "lang": "zh-CN",
+  "start_url": "/",
+  "display": "standalone",
+  "background_color": "#f8f5eb",
+  "theme_color": "#24516a",
+  "icons": [
+    { "src": "/icon.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any maskable" }
+  ]
+}

@@ -6,7 +6,8 @@ const defaults: Record<string, string> = {
 export const illustrations = ['雏菊', '晚霞', '晴空', '清风', '紫藤', '深海']
 const key = (id: string) => 'companion.portrait.' + id
 
-export function portraitFor(id: string) {
+export function portraitFor(id: string, serverValue?: string | null) {
+  if (serverValue) return serverValue
   const saved = localStorage.getItem(key(id))
   return saved && (/^[0-5]$/.test(saved) || /^data:image\/jpeg;base64,[a-zA-Z0-9+/]+=*$/.test(saved))
     ? saved : defaults[id] ?? '5'

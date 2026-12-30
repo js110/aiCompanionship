@@ -22,3 +22,6 @@ requests>=2.32
 langmem==0.0.30
 # langmem.utils imports orjson even when langsmith uses a different JSON backend.
 orjson>=3.10,<4
+
+# Encrypted, portable private backups
+cryptography>=43,<47

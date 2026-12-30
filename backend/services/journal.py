@@ -69,6 +69,22 @@ class Journal:
                     role TEXT NOT NULL, content TEXT NOT NULL, timestamp TEXT NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS session_idx ON messages(persona,session,id);
+                CREATE TABLE IF NOT EXISTS style_examples(
+                    id TEXT PRIMARY KEY, persona TEXT NOT NULL, context TEXT NOT NULL,
+                    reply TEXT NOT NULL, source TEXT NOT NULL, updated TEXT NOT NULL,
+                    UNIQUE(persona, context, reply)
+                );
+                CREATE INDEX IF NOT EXISTS style_persona_idx ON style_examples(persona);
+                CREATE TABLE IF NOT EXISTS reminders(
+                    id TEXT PRIMARY KEY, persona TEXT NOT NULL, title TEXT NOT NULL,
+                    message TEXT NOT NULL, due_at TEXT NOT NULL, status TEXT NOT NULL,
+                    created_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS reminders_due_idx ON reminders(status,due_at);
+                CREATE TABLE IF NOT EXISTS consolidated_turns(
+                    persona TEXT NOT NULL, message_id INTEGER NOT NULL,
+                    PRIMARY KEY(persona,message_id)
+                );
             """)
 
     def connect(self):

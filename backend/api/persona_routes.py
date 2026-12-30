@@ -157,6 +157,23 @@ def journal_for(persona_id: str):
     return memory_service.journal
 
 
+@router.get("/{persona_id}/sessions")
+async def sessions_for_persona(persona_id: str):
+    journal = journal_for(persona_id)
+    from contextlib import closing
+    with closing(journal.connect()) as db:
+        rows = db.execute(
+            """SELECT session AS session_id, COUNT(*) AS message_count,
+               MAX(timestamp) AS updated_at,
+               (SELECT m2.content FROM messages m2
+                WHERE m2.persona=messages.persona AND m2.session=messages.session
+                ORDER BY m2.id DESC LIMIT 1) AS last_message
+               FROM messages WHERE persona=? GROUP BY session ORDER BY MAX(id) DESC LIMIT 50""",
+            (persona_id,),
+        ).fetchall()
+    return [dict(row) for row in rows]
+
+
 @router.get("/{persona_id}/notes")
 async def read_notes(persona_id: str):
     return journal_for(persona_id).list_notes(persona_id)

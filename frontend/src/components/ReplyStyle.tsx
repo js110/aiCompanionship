@@ -19,7 +19,7 @@ const params: Record<keyof PersonaStyleParameters, string> = {
 }
 
 export default function ReplyStyle({ profile, creating, session, dialects, onSave, onDelete }: Props) {
-  const [portrait, setPortrait] = useState(() => creating ? '5' : portraitFor(profile.id))
+  const [portrait, setPortrait] = useState(() => creating ? '5' : portraitFor(profile.id, profile.avatar))
   const [reading, setReading] = useState(false)
   const [name, setName] = useState(creating ? '' : profile.name)
   const [mode, setMode] = useState<PersonaSkill['mode']>(creating ? 'companion' : profile.mode)
@@ -40,12 +40,11 @@ export default function ReplyStyle({ profile, creating, session, dialects, onSav
 
   async function save(change?: GrowthChange) {
     function commit(persona: PersonaSkill) {
-      try { savePortrait(persona.id, portrait) }
-      catch { return onSave(persona, '设定已保存，但浏览器空间不足，头像未保存。') }
+      savePortrait(persona.id)
       onSave(persona)
     }
     const patch: PersonaUpdateRequest = {
-      name: name.trim(), description, mode, dialect, custom_instructions: instructions,
+      name: name.trim(), avatar: portrait, description, mode, dialect, custom_instructions: instructions,
     }
     if (creating) {
       commit(await api.createPersona({ ...patch, name: name.trim(), style_parameters: style, initial_style: change?.text }))

@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
+import { getToken, serverUrl } from '../lib/api'
 import captureUrl from '../lib/capture.js?worker&url'
 import type { VoicePhase } from '../types'
 
@@ -21,7 +22,7 @@ interface CallState {
 const initial: CallState = { phase: 'idle', user: '', reply: '', error: '', muted: false }
 
 function endpoint({ personaId, conversationId }: Options) {
-  const url = new URL((import.meta.env.VITE_API_BASE_URL ?? '') + '/ws/s2s', location.href)
+  const url = new URL((serverUrl()) + '/ws/s2s', location.href)
   url.protocol = url.protocol === 'https:' ? 'wss:' : 'ws:'
   url.searchParams.set('persona_id', personaId)
   url.searchParams.set('conversation_id', conversationId)
@@ -72,7 +73,7 @@ class VoiceCall {
         channelCount: 1, channelCountMode: 'explicit', outputChannelCount: [1],
       })
       capture.onprocessorerror = () => this.stop('麦克风音频处理失败。')
-      const socket = this.socket = new WebSocket(endpoint(this.options))
+      const socket = this.socket = new WebSocket(endpoint(this.options), getToken() ? ['xiaoban', 'companion-token.' + btoa(getToken()).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')] : [])
       socket.binaryType = 'arraybuffer'
       this.timer = window.setTimeout(() => this.stop('连接超时，请检查网络和模型配置。'), 25000)
       socket.onclose = () => this.stop('连接已断开，请重新拨打。')

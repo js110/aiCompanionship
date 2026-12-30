@@ -1,9 +1,9 @@
-import { Plus, MessageSquarePlus, AudioLines, Settings2, BookHeart, X } from 'lucide-react'
+import { Plus, MessageSquarePlus, AudioLines, Settings2, BookHeart, ShieldCheck, X } from 'lucide-react'
 import type { PersonaSkill } from '../types'
 import Portrait from './Portrait'
 import { modes } from '../types'
 
-export type Panel = 'create' | 'profile' | 'notes' | 'voice' | 'image' | 'call'
+export type Panel = 'create' | 'profile' | 'notes' | 'voice' | 'image' | 'call' | 'private'
 
 interface Props {
   list: PersonaSkill[]
@@ -38,6 +38,7 @@ export default function Sidebar({ list, profile, select, open, newSession, mobil
         <button disabled={disabled} onClick={() => open('profile')}><Settings2/>性格与设定</button>
         <button disabled={disabled} onClick={() => open('voice')}><AudioLines/>声音与方言</button>
         <button disabled={disabled} onClick={() => open('notes')}><BookHeart/>记忆册</button>
+        <button disabled={disabled} onClick={() => open('private')}><ShieldCheck/>私有空间</button>
       </div>
     </aside>
   </>

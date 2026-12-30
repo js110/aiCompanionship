@@ -1,0 +1,6 @@
+services:
+  backend:
+    environment:
+      REQUIRE_ACCESS_TOKEN: "true"
+      DEBUG: "false"
+    command: ["python", "-m", "uvicorn", "main:app", "--host", "0.0.0.0", "--port", "8000"]

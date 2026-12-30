@@ -1,0 +1,23 @@
+<view class="container">
+  <view class="row">
+    <button size="mini" plain bindtap="settings">设置</button>
+    <button size="mini" plain bindtap="notes">记忆册</button>
+    <button size="mini" plain bindtap="reminders">提醒</button>
+  </view>
+  <picker range="{{profiles}}" range-key="name" bindchange="choose">
+    <view class="card">正在与 {{activeName || '小伴'}} 聊天 · 点击切换伴侣</view>
+  </picker>
+  <button size="mini" plain bindtap="newChat" disabled="{{busy || !session}}">新对话</button>
+  <view class="notice" wx:if="{{error}}">{{error}}</view>
+  <view wx:for="{{messages}}" wx:key="id" class="message {{item.role === 'user' ? 'mine' : ''}}">
+    <view>{{item.role === 'user' ? '我' : 'AI 伴侣'}}</view><view selectable>{{item.text}}</view>
+  </view>
+  <view class="card">
+    <textarea value="{{input}}" maxlength="2000" auto-height placeholder="说点什么…" bindinput="onInput"/>
+    <view class="row">
+      <button size="mini" bindtap="send" loading="{{busy}}" disabled="{{busy || !session}}">发送</button>
+      <button size="mini" bindtouchstart="recordStart" bindtouchend="recordStop" bindtouchcancel="recordStop" disabled="{{busy || !session}}">{{recording ? '松开转写' : '按住说话'}}</button>
+    </view>
+    <view>录音先转文字，再确认发送；语音识别需要后端 MiMo 密钥。内容由 AI 生成。</view>
+  </view>
+</view>
