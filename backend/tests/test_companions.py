@@ -232,6 +232,29 @@ class CompanionTests(IsolatedMemoryTest):
         self.assertIn("audio_error", [e["type"] for e in events])
         self.assertEqual(events[-1]["full_response"], "在听。慢慢说。")
 
+    def test_low_latency_pcm_sse_only_for_default_mandarin(self):
+        self.client.put("/api/persona/" + self.profile, json={"voice_id": None, "dialect": "mandarin"})
+        called = []
+        async def pcm(text):
+            called.append(text)
+            yield 24000, b"\x01\x00" * 120
+        main.voice_service.cloud_voice_service.deepgram_tts_pcm = pcm
+        with patch.object(settings, "voice_tts_provider", "deepgram"):
+            response = self.client.post("/stream/conversation/sse", json={
+                "message": "你好",
+                "conversation_id": "pcm",
+                "persona_id": self.profile,
+                "voice_input": True,
+                "low_latency_audio": True,
+            })
+        events = [json.loads(line[6:]) for line in response.text.splitlines() if line.startswith("data: ")]
+        frames = [e for e in events if e["type"] == "audio_pcm"]
+        self.assertEqual(called, ["在听。", "慢慢说。"])
+        self.assertEqual([e["index"] for e in frames], [0, 1])
+        self.assertEqual(base64.b64decode(frames[0]["pcm"]), b"\x01\x00" * 120)
+        self.assertEqual(events[-1]["full_response"], "在听。慢慢说。")
+        self.assertIn("实时语音对话", self.latest)
+
     def test_first_audio_precedes_next_text_and_cancel_stops_generation(self):
         async def run():
             closed = asyncio.Event()

@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import io
 import logging
 import re
@@ -8,6 +9,7 @@ from typing import Any, AsyncGenerator, Dict
 
 from pydub import AudioSegment
 
+from config import settings
 from models.schemas import VoiceRequest
 from services.llm_service import LLMService
 from services.memory_service import MemoryService
@@ -43,6 +45,7 @@ class StreamingService:
         conversation_id: str = None,
         include_voice: bool = False,
         persona_id: str | None = None,
+        low_latency_audio: bool = False,
     ) -> AsyncGenerator[Dict[str, Any], None]:
         """Run text generation and one ordered voice worker concurrently."""
         session = conversation_id or f"conv_{uuid_hex()}"
@@ -83,28 +86,37 @@ class StreamingService:
             latency = None
             while (text := await sentences.get()) is not None:
                 try:
-                    voice = await self.voice_service.text_to_speech(turn.voice(text))
+                    request = turn.voice(text)
+                    if (low_latency_audio and settings.voice_tts_provider == "deepgram"
+                            and not request.voice_id and request.dialect == "mandarin"):
+                        async for rate, frame in self.voice_service.cloud_voice_service.deepgram_tts_pcm(text):
+                            if latency is None:
+                                latency = int((time.monotonic() - started) * 1000)
+                            await events.put({
+                                "type": "audio_pcm", "pcm": base64.b64encode(frame).decode("ascii"),
+                                "sample_rate": rate, "index": index,
+                                "first_chunk_latency_ms": latency,
+                            })
+                        index += 1
+                        continue
+                    voice = await self.voice_service.text_to_speech(request)
                 except Exception:
                     await events.put({"type": "audio_error", "error": "所选声音暂不可用，已保留文字。"})
                     break
                 if latency is None:
                     latency = int((time.monotonic() - started) * 1000)
-                await events.put(
-                    {
-                        "type": "audio_chunk",
-                        "text": text,
-                        "audio_url": voice.audio_url,
-                        "index": index,
-                        "duration": voice.duration,
-                        "first_chunk_latency_ms": latency,
-                        "is_final": False,
-                    }
-                )
+                await events.put({
+                    "type": "audio_chunk", "text": text, "audio_url": voice.audio_url,
+                    "index": index, "duration": voice.duration,
+                    "first_chunk_latency_ms": latency, "is_final": False,
+                })
                 index += 1
             await events.put({"type": "audio_end", "total_chunks": index, "is_final": True})
 
         try:
             turn = Turn.begin(self.persona_service, self.memory_service, persona_id, session, message)
+            if low_latency_audio and include_voice:
+                turn.messages[0] = turn.messages[0].model_copy(update={"content": turn.messages[0].content + "\n当前为实时语音对话。先自然地用一句简短口语回应，避免长段落；通常一两句即可，用户要求详细解释时再展开。不要使用 Markdown 表格。"})
             self.active_streams[stream_id] = events
             tasks.append(asyncio.create_task(generate()))
             if include_voice:

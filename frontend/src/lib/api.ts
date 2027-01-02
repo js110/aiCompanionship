@@ -110,10 +110,10 @@ export const api = {
     await client.post('/api/backup/import', { passphrase, archive, confirm_replace: true })
   },
 
-  async stt(file: File): Promise<{ text: string }> {
+  async stt(file: File, signal?: AbortSignal): Promise<{ text: string }> {
     const form = new FormData()
     form.append('file', file)
-    return (await client.post('/api/stt', form, { timeout: 120_000 })).data
+    return (await client.post('/api/stt', form, { timeout: 120_000, signal })).data
   },
 
   async checkDoubao(speaker_id: string): Promise<CloneResult> {
@@ -286,4 +286,46 @@ export const api = {
   async clearMemories(conversationId: string, personaId: string): Promise<void> {
     await client.delete(`/api/memories/${encodeURIComponent(conversationId)}`, { params: { persona_id: personaId } })
   },
+}
+
+export type VoiceStreamEvent =
+  | { type: 'text_chunk'; content: string }
+  | { type: 'audio_pcm'; pcm: string; sample_rate: number; first_chunk_latency_ms: number }
+  | { type: 'audio_chunk'; audio_url: string }
+  | { type: 'audio_error' | 'error'; error: string }
+  | { type: 'audio_end' }
+  | { type: 'complete'; full_response: string; remembered?: string }
+
+export async function streamVoice(request: ConversationRequest, signal: AbortSignal, onEvent: (event: VoiceStreamEvent) => void | Promise<void>) {
+  const token = getToken()
+  const response = await fetch(serverUrl() + '/stream/conversation/sse', {
+    method: 'POST', signal, headers: {
+      'Content-Type': 'application/json', ...(token ? { Authorization: 'Bearer ' + token } : {}),
+    },
+    body: JSON.stringify({ ...request, voice_input: true, low_latency_audio: true }),
+  })
+  if (!response.ok || !response.body) throw new Error('无法连接流式语音服务')
+  const reader = response.body.getReader()
+  const decoder = new TextDecoder()
+  let pending = '', complete = false
+  try {
+    while (true) {
+      const { done, value } = await reader.read()
+      pending += decoder.decode(value, { stream: !done })
+      const lines = pending.split('\n')
+      pending = lines.pop() ?? ''
+      for (const line of lines) {
+        if (!line.startsWith('data: ')) continue
+        const event = JSON.parse(line.slice(6)) as VoiceStreamEvent
+        if (event.type === 'error') throw new Error(event.error)
+        await onEvent(event)
+        if (event.type === 'complete') complete = true
+      }
+      if (done) break
+    }
+    if (!complete) throw new Error('语音对话未完成')
+  } finally {
+    await reader.cancel().catch(() => {})
+    reader.releaseLock()
+  }
 }
