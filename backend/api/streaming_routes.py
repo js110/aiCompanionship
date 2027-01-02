@@ -55,6 +55,7 @@ async def websocket_stream_conversation(websocket: WebSocket):
                 conversation_id=request.conversation_id,
                 include_voice=request.voice_input,
                 persona_id=request.persona_id,
+                low_latency_audio=request.low_latency_audio,
             ):
                 await websocket.send_text(json.dumps(chunk))
 
@@ -78,6 +79,7 @@ async def sse_stream_conversation(request: ConversationRequest):
                     conversation_id=request.conversation_id,
                     include_voice=request.voice_input,
                     persona_id=request.persona_id,
+                    low_latency_audio=request.low_latency_audio,
                 )
             ) as events:
                 async for chunk in events:

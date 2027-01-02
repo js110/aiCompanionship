@@ -43,6 +43,7 @@ class ConversationRequest(BaseModel):
     conversation_id: Optional[str] = None
     voice_input: bool = False
     stream: bool = False
+    low_latency_audio: bool = False
 
 
 class ConversationResponse(BaseModel):

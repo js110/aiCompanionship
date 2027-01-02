@@ -5,6 +5,7 @@ import { api } from '../lib/api'
 import { callVoices } from '../lib/callVoices'
 import type { PersonaSkill, VoicePhase } from '../types'
 import Portrait from './Portrait'
+import CascadeVoiceChat from './CascadeVoiceChat'
 
 interface Props {
   conversationId: string
@@ -82,7 +83,7 @@ function CaptionsPanel({ user, reply, name }: { user: string; reply: string; nam
 }
 
 export default function ContinuousVoiceChat({ conversationId, profile, dialect, onSettings, onExchangeComplete }: Props) {
-  const [status, setStatus] = useState<'checking' | 'ready' | 'missing' | 'error'>('checking')
+  const [status, setStatus] = useState<'checking' | 'ready' | 'cascade' | 'missing' | 'error'>('checking')
   const [showText, setShowText] = useState(true)
   const call = useContinuousVoice({ conversationId, personaId: profile.id, onExchangeComplete })
   const idle = call.phase === 'idle'
@@ -90,9 +91,11 @@ export default function ContinuousVoiceChat({ conversationId, profile, dialect, 
   const busy = call.phase === 'speaking' || call.phase === 'thinking'
 
   useEffect(() => {
-    api.health().then(data => setStatus(data.s2s_configured ? 'ready' : 'missing'))
+    api.health().then(data => setStatus(data.s2s_configured ? 'ready' : data.llm_available && data.stt_available && data.tts_available ? 'cascade' : 'missing'))
       .catch(() => setStatus('error'))
   }, [])
+
+  if (status === 'cascade') return <CascadeVoiceChat conversationId={conversationId} profile={profile} onExchangeComplete={onExchangeComplete}/>
 
   return <section className="call" data-phase={call.phase}>
     <div className="call-stage">

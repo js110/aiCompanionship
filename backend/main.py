@@ -523,7 +523,7 @@ async def websocket_conversation(websocket: WebSocket):
             request.conversation_id = request.conversation_id or conversation_id
             if request.stream:
                 async for event in get_streaming_service().stream_conversation(
-                    request.message, request.conversation_id, request.voice_input, request.persona_id
+                    request.message, request.conversation_id, request.voice_input, request.persona_id, request.low_latency_audio
                 ):
                     if event["type"] == "text_chunk":
                         event["type"] = "chunk"
