@@ -12,6 +12,7 @@ from pydub import AudioSegment
 from config import settings
 from models.schemas import VoiceRequest, VoiceResponse
 from services.dialects import DIALECTS
+from services.cloud_voice_service import CloudVoiceService
 from services.mimo_voice_service import MimoVoiceService
 from services.voxcpm_service import get_voxcpm_service
 
@@ -81,6 +82,21 @@ class VoiceService:
         self.audio_cache_dir = AUDIO_CACHE_DIR
         Path(self.audio_cache_dir).mkdir(parents=True, exist_ok=True)
         self.mimo_voice_service = MimoVoiceService()
+        self.cloud_voice_service = CloudVoiceService()
+
+    @property
+    def stt_available(self):
+        if settings.voice_stt_provider == "deepgram":
+            return bool(settings.deepgram_api_key)
+        if settings.voice_stt_provider == "assemblyai":
+            return bool(settings.assemblyai_api_key)
+        return bool(self.mimo_voice_service.available or settings.noiz_api_key)
+
+    @property
+    def default_tts_available(self):
+        if settings.voice_tts_provider == "deepgram":
+            return bool(settings.deepgram_api_key)
+        return self.mimo_voice_service.available
 
     async def text_to_speech(self, request: VoiceRequest) -> VoiceResponse:
         """Never forward a failed local request to another speaker/provider."""
@@ -110,6 +126,11 @@ class VoiceService:
             finally:
                 await noiz.close()
             suffix = "mp3"
+        elif not voice and settings.voice_tts_provider == "deepgram":
+            # A stock Mandarin voice is not a clone or a dialect provider.
+            if request.dialect != "mandarin":
+                raise ValueError("Deepgram 默认音色仅用于普通话；请选择方言或克隆音色")
+            data = await self.cloud_voice_service.deepgram_tts(request.text)
         elif not voice and self.mimo_voice_service.available:
             instruction = f"请用{DIALECTS[request.dialect][0]}自然、温柔地说，保留原文发音和语气。"
             data = await self.mimo_voice_service.synthesize(request.text, instruction=instruction)
@@ -140,6 +161,10 @@ class VoiceService:
 
     async def speech_to_text(self, audio_data: bytes) -> str:
         wav = await self._convert_to_wav(audio_data)
+        if settings.voice_stt_provider == "deepgram":
+            return await self.cloud_voice_service.deepgram_stt(wav)
+        if settings.voice_stt_provider == "assemblyai":
+            return await self.cloud_voice_service.assemblyai_stt(wav)
         if self.mimo_voice_service.available:
             # MiMo detects Chinese dialects automatically. Do not invent ASR language codes.
             return await self.mimo_voice_service.recognize(wav, language="auto")
@@ -159,3 +184,4 @@ class VoiceService:
 
     async def close(self):
         await self.mimo_voice_service.close()
+        await self.cloud_voice_service.close()

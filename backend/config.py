@@ -1,5 +1,5 @@
 import os
-from typing import List, Optional
+from typing import List, Literal, Optional
 
 from dotenv import load_dotenv
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -31,6 +31,16 @@ class Settings(BaseSettings):
     noiz_api_key: Optional[str] = None
     noiz_api_base_url: str = "https://api.noiz.ai/v1"
     
+    # Opt-in cloud voice providers. Existing defaults remain unchanged.
+    voice_stt_provider: Literal["auto", "deepgram", "assemblyai"] = "auto"
+    voice_tts_provider: Literal["auto", "deepgram"] = "auto"
+    deepgram_api_key: Optional[str] = None
+    deepgram_stt_model: str = "nova-3"
+    deepgram_stt_language: str = "multi"
+    deepgram_tts_model: str = "flux-wenjing-zh"
+    assemblyai_api_key: Optional[str] = None
+    assemblyai_stt_model: str = "assemblyai-stt-3-7"
+
     # LiveKit配置（可选）
     livekit_url: str = "ws://localhost:7880"
     livekit_api_key: Optional[str] = None

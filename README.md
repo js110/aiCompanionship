@@ -41,8 +41,27 @@ test -f .env || cp .env.example .env
 | 实时语音通话（S2S） | 只需 `DOUBAO_API_KEY`，使用火山引擎豆包语音的 Seeduplex 全双工服务 |
 | 注册或查询通话复刻音色 | 同一项目的 `DOUBAO_API_KEY`、声音复刻 3.0 权限与已有音色 ID |
 | 文字朗读默认音色、兼容转写 API | 填入 `MIMO_API_KEY` |
+| 可选云端录音转写 | `VOICE_STT_PROVIDER=deepgram` 或 `assemblyai`，配置对应 API Key |
+| 可选普通话默认朗读 | `VOICE_TTS_PROVIDER=deepgram`，配置 `DEEPGRAM_API_KEY` |
 | 本地生成声、参考音色 | 安装下方 VoxCPM2 依赖。文字输入转本地语音无需 MiMo |
 | 无密钥 | 仍可建立、编辑伴侣和记忆，导入本机录音。聊天需配置模型 |
+
+### 可选云端语音适配器
+
+在原有 `backend/.env` 中新增字段（不要覆盖对话模型、豆包或克隆配置）：
+
+```dotenv
+VOICE_STT_PROVIDER=deepgram
+VOICE_TTS_PROVIDER=deepgram
+DEEPGRAM_API_KEY=
+DEEPGRAM_STT_MODEL=nova-3
+DEEPGRAM_STT_LANGUAGE=multi
+DEEPGRAM_TTS_MODEL=flux-wenjing-zh
+ASSEMBLYAI_API_KEY=
+ASSEMBLYAI_STT_MODEL=assemblyai-stt-3-7
+```
+
+将 STT 选项切换为 `assemblyai` 并重启后端可比较两种录音转写；默认 `auto` 保留原有 MiMo/Noiz 路径。Deepgram 使用固定普通话音色，不取代已选择的克隆或方言音色。两者适配现有录音转写 → 文字对话 → 朗读流程，不改变 Seeduplex 原生全双工 S2S。选择云端 STT 会向相应供应商上传音频，选择云端 TTS 会发送回复文本；仅应在获得录音者同意后使用，不应把私密亲属录音用于未授权测试。密钥仅保存于后端环境变量或被 Git 忽略的 `.env` 文件。
 
 在已激活的后端环境里启动单个服务进程。
 
