@@ -182,8 +182,8 @@ async def health_check():
     return SystemStatus(
         status="healthy",
         llm_available=bool(llm_service and llm_service.available),
-        tts_available=bool(settings.mimo_api_key or settings.noiz_api_key or VOXCPM_AVAILABLE),
-        stt_available=bool(settings.mimo_api_key or settings.noiz_api_key),
+        tts_available=bool(voice_service and (voice_service.default_tts_available or settings.noiz_api_key or VOXCPM_AVAILABLE)),
+        stt_available=bool(voice_service and voice_service.stt_available),
         s2s_configured=bool((settings.doubao_api_key or "").strip()),
         memory_available=memory_service is not None,
         auth_required=auth_enabled(),
@@ -247,7 +247,7 @@ async def speech_to_text(file: UploadFile = File(...)):
     try:
         return {"text": await voice_service.speech_to_text(audio)}
     except Exception as exc:
-        raise HTTPException(503, "语音识别不可用，请检查 MiMo 配置和音频格式") from exc
+        raise HTTPException(503, "语音识别不可用，请检查所选语音服务配置和音频格式") from exc
 
 
 @app.get("/api/memories/{conversation_id}")
