@@ -50,8 +50,9 @@ class RealtimePCMTests(unittest.IsolatedAsyncioTestCase):
         # chunk before fmt is padded to an even boundary.
         data = wav[:12] + b"JUNK" + struct.pack("<I", 3) + b"abc\0" + wav[12:]
         idx = data.index(b"data") + 4
-        data = data[:idx] + struct.pack("<I", 0xffffffff) + data[idx+4:]
-        async def upstream():
-            for start in range(0, len(data), 19):
-                yield data[start:start+19]
-        self.assertEqual(b"".join([p async for _, p in wav_pcm_frames(upstream())]), pcm)
+        for sentinel in (0xffffffff, 0x7fff0000):
+            stream = data[:idx] + struct.pack("<I", sentinel) + data[idx+4:]
+            async def upstream():
+                for start in range(0, len(stream), 19):
+                    yield stream[start:start+19]
+            self.assertEqual(b"".join([p async for _, p in wav_pcm_frames(upstream())]), pcm)

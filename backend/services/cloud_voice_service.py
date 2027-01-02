@@ -141,7 +141,10 @@ async def wav_pcm_frames(chunks):
             if kind == b"data":
                 if rate is None:
                     raise ValueError("WAV 缺少 PCM 格式")
-                remaining = size if size not in (0, 0xffffffff) else None
+                # Deepgram streamed WAV uses 0x7fff0000, as well as
+                # standard unknown-length sentinels. Successful HTTP EOF is
+                # the boundary; a finite ordinary length remains strict.
+                remaining = size if size not in (0, 0xffffffff, 0x7fff0000) else None
                 del buf[:8]
                 seen_data = True
                 break
